@@ -1,0 +1,349 @@
+import AppKit
+import CoreGraphics
+import ScreenCaptureKit
+
+/// Marks every event this app posts, so the Esc watcher can ignore them.
+let MAGIC: Int64 = 0x5441_5959
+
+enum ToolOut {
+    case text(String)
+    case image(String)   // base64 JPEG
+
+    var content: [[String: Any]] {
+        switch self {
+        case .text(let s): return [["type": "text", "text": s]]
+        case .image(let b): return [["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": b]]]
+        }
+    }
+}
+
+struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
+
+/// Runs the 17 members of computer_toolset_20260801 on the main display.
+/// Claude sees screenshots in logical points (scaled to maxShotWidth), so coordinates map 1:1 or by `k`.
+@MainActor final class Executor {
+    var dryRun: Bool
+    var fakeShots = false          // self-test: no screen capture
+    var glideMs: Double
+    var stopped = false
+    let screen: CGRect             // main display, global points
+    let shotW: Int, shotH: Int
+    var k: Double { Double(screen.width) / Double(shotW) }
+    var mouseIsDown = false
+    var trace: [String] = []       // dry-run record
+    var onAction: ((String) -> Void)?
+    let src = CGEventSource(stateID: .hidSystemState)
+
+    init(cfg: Config) {
+        dryRun = cfg.dryRun
+        glideMs = cfg.glideMs
+        screen = CGDisplayBounds(CGMainDisplayID())
+        let w = min(cfg.maxShotWidth, Double(screen.width))
+        shotW = Int(w.rounded())
+        shotH = Int((Double(screen.height) * w / Double(screen.width)).rounded())
+    }
+
+    // MARK: entry
+
+    func run(_ name: String, _ input: [String: Any]) async throws -> ToolOut {
+        if stopped { throw ToolFail("Stopped by the user.") }
+        let mods = try modFlags(input["text"] as? String, allowed: ["left_click", "right_click", "middle_click", "double_click", "triple_click", "scroll", "left_click_drag"].contains(name))
+        switch name {
+        case "screenshot":
+            note("Looking")
+            return .image(try await capture(region: nil))
+        case "zoom":
+            guard let r = input["region"] as? [Any], r.count == 4,
+                  let x0 = num(r[0]), let y0 = num(r[1]), let x1 = num(r[2]), let y1 = num(r[3]),
+                  x1 > x0, y1 > y0 else { throw ToolFail("region must be [x0, y0, x1, y1] with x1 > x0 and y1 > y0.") }
+            try inside(x0, y0); try inside(x1, y1)
+            note("Looking closer")
+            return .image(try await capture(region: CGRect(x: x0 * k, y: y0 * k, width: (x1 - x0) * k, height: (y1 - y0) * k)))
+        case "left_click", "right_click", "middle_click", "double_click", "triple_click":
+            let p = try point(input, "coordinate")
+            let button: CGMouseButton = name == "right_click" ? .right : name == "middle_click" ? .center : .left
+            let count = name == "double_click" ? 2 : name == "triple_click" ? 3 : 1
+            note(name == "right_click" ? "Right-click" : count == 2 ? "Double-click" : "Click")
+            await click(at: p, button: button, count: count, flags: mods)
+            return .text("OK")
+        case "left_click_drag":
+            guard let a = try point(input, "start_coordinate"), let b = try point(input, "coordinate") else {
+                throw ToolFail("left_click_drag needs start_coordinate and coordinate.")
+            }
+            note("Drag")
+            await moveTo(a, dragging: false)
+            post(mouse(.leftMouseDown, at: a, flags: mods)); mouseIsDown = true
+            await moveTo(b, dragging: true, minSteps: 12)
+            post(mouse(.leftMouseUp, at: b, flags: mods)); mouseIsDown = false
+            return .text("OK")
+        case "mouse_move":
+            guard let p = try point(input, "coordinate") else { throw ToolFail("mouse_move needs coordinate.") }
+            await moveTo(p, dragging: mouseIsDown)
+            return .text("OK")
+        case "left_mouse_down":
+            post(mouse(.leftMouseDown, at: cursor(), flags: [])); mouseIsDown = true
+            return .text("OK")
+        case "left_mouse_up":
+            post(mouse(.leftMouseUp, at: cursor(), flags: [])); mouseIsDown = false
+            return .text("OK")
+        case "cursor_position":
+            let c = cursor()
+            return .text("\(Int(((c.x - screen.minX) / k).rounded())), \(Int(((c.y - screen.minY) / k).rounded()))")
+        case "scroll":
+            let p = try point(input, "coordinate")
+            guard let dir = input["scroll_direction"] as? String else { throw ToolFail("scroll needs scroll_direction.") }
+            let amount = Int32(max(1, min(50, num(input["scroll_amount"] ?? 3) ?? 3)))
+            note("Scroll \(dir)")
+            if let p { await moveTo(p, dragging: false) }
+            var dy: Int32 = 0, dx: Int32 = 0
+            switch dir {
+            case "up": dy = amount * 3
+            case "down": dy = -amount * 3
+            case "left": dx = amount * 3
+            case "right": dx = -amount * 3
+            default: throw ToolFail("scroll_direction must be up, down, left or right.")
+            }
+            let e = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
+            e?.flags = mods
+            post(e)
+            return .text("OK")
+        case "type":
+            guard let t = input["text"] as? String else { throw ToolFail("type needs text.") }
+            note("Typing “\(t.prefix(40))”")
+            await typeText(t)
+            return .text("OK")
+        case "key":
+            guard let t = input["text"] as? String, let combo = parseCombo(t) else {
+                throw ToolFail("Unknown key or combo: \(input["text"] ?? ""). Use names like cmd+t, return, tab, escape, up.")
+            }
+            let n = Int(max(1, min(100, num(input["repeat"] ?? 1) ?? 1)))
+            note("Key \(t)")
+            for _ in 0..<n { await press(combo) }
+            return .text("OK")
+        case "hold_key":
+            guard let t = input["text"] as? String, let combo = parseCombo(t) else { throw ToolFail("Unknown key: \(input["text"] ?? "")") }
+            let d = max(0, min(300, num(input["duration"] ?? 1) ?? 1))
+            note("Hold \(t)")
+            await press(combo, hold: d)
+            return .text("OK")
+        case "wait":
+            let d = max(0, min(300, num(input["duration"] ?? 1) ?? 1))
+            note("Waiting \(d)s")
+            try await sleep(d)
+            return .text("OK")
+        default:
+            throw ToolFail("Unknown action \(name).")
+        }
+    }
+
+    // MARK: helpers
+
+    func note(_ s: String) { onAction?(s) }
+
+    func num(_ a: Any?) -> Double? {
+        if let d = a as? Double { return d }
+        if let i = a as? Int { return Double(i) }
+        if let n = a as? NSNumber { return n.doubleValue }
+        if let s = a as? String { return Double(s) }
+        return nil
+    }
+
+    func inside(_ x: Double, _ y: Double) throws {
+        guard x >= 0, y >= 0, x <= Double(shotW), y <= Double(shotH) else {
+            throw ToolFail("Point \(Int(x)), \(Int(y)) is outside the screen (\(shotW)x\(shotH)).")
+        }
+    }
+
+    func point(_ input: [String: Any], _ key: String) throws -> CGPoint? {
+        guard let a = input[key] else { return nil }
+        guard let arr = a as? [Any], arr.count == 2, let x = num(arr[0]), let y = num(arr[1]) else {
+            throw ToolFail("\(key) must be [x, y].")
+        }
+        try inside(x, y)
+        return CGPoint(x: screen.minX + x * k, y: screen.minY + y * k)
+    }
+
+    func modFlags(_ text: String?, allowed: Bool) throws -> CGEventFlags {
+        guard allowed, let t = text, !t.isEmpty else { return [] }
+        var f: CGEventFlags = []
+        for p in t.split(separator: "+") {
+            guard let m = modifierKeys[p.lowercased().trimmingCharacters(in: .whitespaces)] else {
+                throw ToolFail("Unknown modifier \(p). Use shift, ctrl, alt or super.")
+            }
+            f.insert(m.0)
+        }
+        return f
+    }
+
+    func sleep(_ s: Double) async throws {
+        var left = s
+        while left > 0 {
+            if stopped || Task.isCancelled { throw ToolFail("Stopped by the user.") }
+            let step = min(left, 0.1)
+            try? await Task.sleep(nanoseconds: UInt64(step * 1e9))
+            left -= step
+        }
+    }
+
+    func cursor() -> CGPoint { CGEvent(source: nil)?.location ?? CGPoint(x: screen.midX, y: screen.midY) }
+
+    func post(_ e: CGEvent?) {
+        guard let e else { return }
+        e.setIntegerValueField(.eventSourceUserData, value: MAGIC)
+        if dryRun { trace.append("event \(e.type.rawValue)"); return }
+        e.post(tap: .cghidEventTap)
+    }
+
+    func mouse(_ t: CGEventType, at p: CGPoint, flags: CGEventFlags, button: CGMouseButton = .left, clicks: Int = 1) -> CGEvent? {
+        let e = CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: button)
+        e?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
+        e?.flags = flags
+        return e
+    }
+
+    func moveTo(_ p: CGPoint, dragging: Bool, minSteps: Int = 1) async {
+        let start = cursor()
+        let steps = max(minSteps, glideMs > 0 ? Int(glideMs / 8) : 1)
+        for i in 1...steps {
+            let t = Double(i) / Double(steps)
+            let e = 1 - pow(1 - t, 3)                 // ease out
+            let q = CGPoint(x: start.x + (p.x - start.x) * e, y: start.y + (p.y - start.y) * e)
+            post(mouse(dragging ? .leftMouseDragged : .mouseMoved, at: q, flags: []))
+            if steps > 1 && !dryRun { try? await Task.sleep(nanoseconds: 8_000_000) }
+        }
+    }
+
+    func click(at p: CGPoint?, button: CGMouseButton, count: Int, flags: CGEventFlags) async {
+        if let p { await moveTo(p, dragging: false) }
+        let loc = cursor()
+        let (down, up): (CGEventType, CGEventType) =
+            button == .left ? (.leftMouseDown, .leftMouseUp) :
+            button == .right ? (.rightMouseDown, .rightMouseUp) : (.otherMouseDown, .otherMouseUp)
+        for i in 1...count {
+            post(mouse(down, at: loc, flags: flags, button: button, clicks: i))
+            post(mouse(up, at: loc, flags: flags, button: button, clicks: i))
+        }
+        if dryRun { trace.append("click \(button.rawValue) x\(count)") }
+    }
+
+    func keyEvent(_ code: CGKeyCode, down: Bool, flags: CGEventFlags) -> CGEvent? {
+        let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)
+        e?.flags = flags
+        return e
+    }
+
+    func press(_ c: KeyCombo, hold: Double = 0) async {
+        if dryRun { trace.append("key \(c.label)") }
+        var flags: CGEventFlags = []
+        let pairs = c.modCodes.map { code in (code, modifierKeys.values.first { $0.1 == code }!.0) }
+        for (code, f) in pairs { flags.insert(f); post(keyEvent(code, down: true, flags: flags)) }
+        if let code = c.code {
+            post(keyEvent(code, down: true, flags: flags))
+            if hold > 0 { try? await sleep(hold) }
+            post(keyEvent(code, down: false, flags: flags))
+        } else if let ch = c.char {
+            unicode(ch, flags: flags)
+        }
+        for (code, f) in pairs.reversed() { flags.remove(f); post(keyEvent(code, down: false, flags: flags)) }
+        if !dryRun { try? await Task.sleep(nanoseconds: 12_000_000) }
+    }
+
+    func unicode(_ s: String, flags: CGEventFlags = []) {
+        let u = Array(s.utf16)
+        for d in [true, false] {
+            let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: d)
+            u.withUnsafeBufferPointer { e?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: $0.baseAddress) }
+            e?.flags = flags
+            post(e)
+        }
+    }
+
+    func typeText(_ t: String) async {
+        if dryRun { trace.append("type \(t)") }
+        if t.count > 80 { await paste(t); return }
+        let lines = t.components(separatedBy: "\n")
+        for (i, line) in lines.enumerated() {
+            var chunk = ""
+            for ch in line {
+                if ch == "\t" {
+                    if !chunk.isEmpty { unicode(chunk); chunk = "" }
+                    await press(KeyCombo(code: 48, label: "tab")); continue
+                }
+                chunk.append(ch)
+                if chunk.utf16.count >= 12 {
+                    unicode(chunk); chunk = ""
+                    if !dryRun { try? await Task.sleep(nanoseconds: 6_000_000) }
+                }
+            }
+            if !chunk.isEmpty { unicode(chunk) }
+            if i < lines.count - 1 { await press(KeyCombo(code: 36, label: "return")) }
+        }
+    }
+
+    /// Long text goes through the clipboard (fast, safe for Arabic). The old clipboard comes back after.
+    func paste(_ t: String) async {
+        let pb = NSPasteboard.general
+        let saved: [[(NSPasteboard.PasteboardType, Data)]] = (pb.pasteboardItems ?? []).map { item in
+            item.types.compactMap { ty in item.data(forType: ty).map { (ty, $0) } }
+        }
+        if !dryRun { pb.clearContents(); pb.setString(t, forType: .string) }
+        await press(KeyCombo(flags: .maskCommand, modCodes: [55], code: 9, label: "cmd+v"))
+        if dryRun { return }
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        pb.clearContents()
+        let items: [NSPasteboardItem] = saved.map { pairs in
+            let it = NSPasteboardItem(); for (ty, d) in pairs { it.setData(d, forType: ty) }; return it
+        }
+        if !items.isEmpty { pb.writeObjects(items) }
+    }
+
+    /// After a stop: release the mouse button and every modifier.
+    func releaseAll() {
+        let wasDry = dryRun; dryRun = false; defer { dryRun = wasDry }
+        if mouseIsDown { post(mouse(.leftMouseUp, at: cursor(), flags: [])); mouseIsDown = false }
+        for code: CGKeyCode in [55, 56, 58, 59, 63] { post(keyEvent(code, down: false, flags: [])) }
+    }
+
+    // MARK: screen
+
+    var filterCache: (SCContentFilter, Date)?
+
+    func capture(region: CGRect?) async throws -> String {
+        if fakeShots { return Executor.placeholderJPEG(w: region == nil ? shotW : 200, h: region == nil ? shotH : 120) }
+        let filter: SCContentFilter
+        if let (f, t) = filterCache, Date().timeIntervalSince(t) < 5 { filter = f } else {
+            let content: SCShareableContent
+            do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
+            catch { throw ToolFail("Screen capture is not allowed. Grant Screen Recording to Tayyar.") }
+            guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else {
+                throw ToolFail("No display found.")
+            }
+            let me = ProcessInfo.processInfo.processIdentifier
+            let mine = content.applications.filter { $0.processID == me }
+            filter = SCContentFilter(display: display, excludingApplications: mine, exceptingWindows: [])
+            filterCache = (filter, Date())
+        }
+        let cfg = SCStreamConfiguration()
+        cfg.showsCursor = true
+        if let r = region {
+            cfg.sourceRect = r
+            let s = min(Double(shotW) / r.width, Double(shotH) / r.height)
+            cfg.width = max(1, Int(r.width * s)); cfg.height = max(1, Int(r.height * s))
+        } else {
+            cfg.width = shotW; cfg.height = shotH
+        }
+        let img = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        guard let data = NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.8]) else {
+            throw ToolFail("Could not encode the screenshot.")
+        }
+        return data.base64EncodedString()
+    }
+
+    static func placeholderJPEG(w: Int, h: Int) -> String {
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.setFillColor(gray: 0.5, alpha: 1); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        let data = NSBitmapImageRep(cgImage: ctx.makeImage()!).representation(using: .jpeg, properties: [.compressionFactor: 0.8])!
+        return data.base64EncodedString()
+    }
+}

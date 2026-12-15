@@ -1,0 +1,175 @@
+import Foundation
+
+/// Offline tests: no API key, no screen capture, no clicks or keys posted.
+@MainActor enum SelfTest {
+    static var fails = 0
+    static func check(_ ok: Bool, _ what: String) {
+        print(ok ? "PASS" : "FAIL", what)
+        if !ok { fails += 1 }
+    }
+
+    static func stream(_ events: [[String: Any]]) -> AsyncStream<String> {
+        AsyncStream { c in
+            for e in events {
+                let d = try! JSONSerialization.data(withJSONObject: e)
+                c.yield("event: \(e["type"]!)")
+                c.yield("data: " + String(decoding: d, as: UTF8.self))
+            }
+            c.finish()
+        }
+    }
+
+    static func toolStart(_ i: Int, _ id: String, _ name: String, computer: Bool = true) -> [String: Any] {
+        var cb: [String: Any] = ["type": "tool_use", "id": id, "name": name, "input": [String: Any]()]
+        if computer { cb["toolset_name"] = "computer" }
+        return ["type": "content_block_start", "index": i, "content_block": cb]
+    }
+    static func json(_ i: Int, _ s: String) -> [String: Any] {
+        ["type": "content_block_delta", "index": i, "delta": ["type": "input_json_delta", "partial_json": s]]
+    }
+    static func stop(_ i: Int) -> [String: Any] { ["type": "content_block_stop", "index": i] }
+
+    static func makeAgent(countdown: Double = 0) -> Agent {
+        var cfg = Config()
+        cfg.dryRun = true; cfg.glideMs = 0; cfg.countdownSeconds = countdown
+        let ex = Executor(cfg: cfg); ex.fakeShots = true
+        let a = Agent(cfg: cfg, exec: ex, hud: HUD(headless: true))
+        a.heardFinal = true
+        return a
+    }
+
+    static func run() async -> Bool {
+        Log.echo = false
+
+        // 1. Key combos
+        check(parseCombo("cmd+t")?.code == 17 && parseCombo("cmd+t")?.flags == .maskCommand, "parse cmd+t")
+        check(parseCombo("Return")?.code == 36, "parse Return")
+        check(parseCombo("ctrl+shift+Tab")?.flags == [.maskControl, .maskShift], "parse ctrl+shift+Tab")
+        check(parseCombo("super+space")?.flags == .maskCommand, "super means cmd")
+        check(parseCombo("T")?.flags == .maskShift, "upper-case letter adds shift")
+        check(parseCombo("cmd+bogus") == nil, "unknown key refused")
+        check(parseCombo("ج")?.char == "ج", "non-Latin char typed as text")
+        check(isRiskyCombo(parseCombo("cmd+return")!) && isRiskyCombo(parseCombo("cmd+shift+d")!) && !isRiskyCombo(parseCombo("cmd+t")!), "risky shortcut list")
+
+        // 2. Executor: all 17 members, dry run
+        let a0 = makeAgent()
+        let ex = a0.exec
+        let cases: [(String, [String: Any])] = [
+            ("screenshot", [:]), ("zoom", ["region": [0, 0, 200, 100]]),
+            ("left_click", ["coordinate": [10, 10]]), ("right_click", ["coordinate": [10, 10]]),
+            ("middle_click", [:]), ("double_click", ["coordinate": [20, 20], "text": "shift"]),
+            ("triple_click", ["coordinate": [20, 20]]),
+            ("left_click_drag", ["start_coordinate": [5, 5], "coordinate": [50, 50]]),
+            ("mouse_move", ["coordinate": [30, 30]]), ("left_mouse_down", [:]), ("left_mouse_up", [:]),
+            ("cursor_position", [:]), ("scroll", ["scroll_direction": "down", "scroll_amount": 3]),
+            ("type", ["text": "Hello\nمرحبا"]), ("key", ["text": "cmd+a", "repeat": 2]),
+            ("hold_key", ["text": "shift", "duration": 0.1]), ("wait", ["duration": 0.1]),
+        ]
+        for (name, input) in cases {
+            do {
+                let out = try await ex.run(name, input)
+                if name == "screenshot" || name == "zoom" {
+                    if case .image = out { check(true, "member \(name) returns an image") } else { check(false, "member \(name) returns an image") }
+                } else { check(true, "member \(name) runs") }
+            } catch { check(false, "member \(name): \((error as? ToolFail)?.msg ?? "\(error)")") }
+        }
+        do { _ = try await ex.run("left_click", ["coordinate": [99999, 1]]); check(false, "out-of-screen click refused") }
+        catch { check(true, "out-of-screen click refused") }
+        check(ex.trace.contains("type Hello\nمرحبا") && ex.trace.contains("key cmd+a"), "dry-run trace records actions")
+
+        // 3. SSE stream: thinking, batch of tools, confirm, failure, halt
+        let a = makeAgent()
+        var ev: [[String: Any]] = [
+            ["type": "message_start", "message": ["usage": ["input_tokens": 1200, "cache_read_input_tokens": 3000]]],
+            ["type": "content_block_start", "index": 0, "content_block": ["type": "thinking", "thinking": "", "signature": ""]],
+            ["type": "content_block_delta", "index": 0, "delta": ["type": "thinking_delta", "thinking": "Opening TextEdit"]],
+            ["type": "content_block_delta", "index": 0, "delta": ["type": "signature_delta", "signature": "sig123"]],
+            stop(0),
+            toolStart(1, "t1", "key"), json(1, "{\"text\":"), json(1, "\"cmd+space\"}"), stop(1),
+            toolStart(2, "t2", "type"), json(2, "{\"text\":\"TextEdit\"}"), stop(2),
+            toolStart(3, "t3", "confirm_risky_action", computer: false), json(3, "{\"action\":\"Send the email\"}"), stop(3),
+            toolStart(4, "t4", "key"), json(4, "{\"text\":\"cmd+return\"}"), stop(4),
+            toolStart(5, "t5", "left_click"), json(5, "{\"coordinate\":[99999,5]}"), stop(5),
+            toolStart(6, "t6", "screenshot"), stop(6),
+        ]
+        ev.append(["type": "message_delta", "delta": ["stop_reason": "tool_use"], "usage": ["output_tokens": 90]])
+        ev.append(["type": "message_stop"])
+        do {
+            let r = try await a.consume(stream(ev), t0: Date())
+            check(r.stop == "tool_use", "stop reason read")
+            check(r.echo.count == 7, "all 7 blocks echoed")
+            check(r.echo[0]["signature"] as? String == "sig123" && r.echo[0]["thinking"] as? String == "Opening TextEdit", "thinking block kept with signature")
+            check((r.echo[1]["input"] as? [String: Any])?["text"] as? String == "cmd+space", "split tool JSON joined")
+            check(r.echo[1]["toolset_name"] as? String == "computer", "toolset_name kept on echo")
+            check(r.results.count == 6, "one result per tool call")
+            check(r.results.allSatisfy { ($0["tool_use_id"] as? String) != nil }, "results carry tool_use_id")
+            check(r.results[0]["toolset_name"] as? String == "computer" && r.results[0]["is_error"] == nil, "computer result has toolset_name")
+            check(r.results[2]["toolset_name"] == nil && r.results[2]["is_error"] == nil, "confirm result: no toolset_name, not an error")
+            check(r.results[3]["is_error"] == nil, "cmd+return after confirm runs without a second countdown")
+            check(r.results[4]["is_error"] as? Bool == true && "\(r.results[4]["content"]!)".contains("outside"), "bad click reports error")
+            check(r.results[5]["content"] as? String == HALT && r.results[5]["is_error"] as? Bool == true, "later call gets the exact halt text")
+            check(r.usage["input_tokens"] == 1200 && r.usage["output_tokens"] == 90, "usage merged")
+            check(a.exec.trace.contains("key cmd+space") && a.exec.trace.contains("type TextEdit") && a.exec.trace.contains("key cmd+return"), "actions ran in order")
+        } catch { check(false, "stream parse threw \(error)") }
+
+        // 4. Countdown stopped by the user (Esc) blocks the action
+        let b = makeAgent(countdown: 1)
+        Task { @MainActor in try? await Task.sleep(nanoseconds: 250_000_000); b.countdownStopped = true }
+        let ev2: [[String: Any]] = [
+            toolStart(0, "c1", "confirm_risky_action", computer: false), json(0, "{\"action\":\"Delete file\"}"), stop(0),
+            toolStart(1, "c2", "key"), json(1, "{\"text\":\"cmd+delete\"}"), stop(1),
+            ["type": "message_delta", "delta": ["stop_reason": "tool_use"]],
+        ]
+        do {
+            let r = try await b.consume(stream(ev2), t0: Date())
+            check(r.results[0]["is_error"] as? Bool == true, "stopped countdown returns an error")
+            check(r.results[1]["content"] as? String == HALT, "action after a stopped countdown is not run")
+            check(!b.exec.trace.contains("key cmd+delete"), "cmd+delete never sent")
+        } catch { check(false, "countdown test threw \(error)") }
+
+        // 5. Risky shortcut without confirm gets the countdown (passes at 0 s)
+        let c = makeAgent()
+        let ev3: [[String: Any]] = [toolStart(0, "k1", "key"), json(0, "{\"text\":\"cmd+return\"}"), stop(0),
+                                    ["type": "message_delta", "delta": ["stop_reason": "tool_use"]]]
+        _ = try? await c.consume(stream(ev3), t0: Date())
+        check(c.exec.trace.contains("key cmd+return"), "backstop countdown then shortcut")
+
+        // 6. Server-side fallback boundary
+        let f = makeAgent()
+        let ev4: [[String: Any]] = [
+            ["type": "content_block_start", "index": 0, "content_block": ["type": "thinking", "thinking": "", "signature": "s"]], stop(0),
+            toolStart(1, "x1", "wait"), json(1, "{\"duration\":0}"), stop(1),
+            ["type": "content_block_start", "index": 2, "content_block": ["type": "fallback", "model": "other"]], stop(2),
+            toolStart(3, "x2", "screenshot"), stop(3),
+            ["type": "message_delta", "delta": ["stop_reason": "tool_use"]],
+        ]
+        if let r = try? await f.consume(stream(ev4), t0: Date()) {
+            check(r.echo.count == 2 && r.echo[0]["type"] as? String == "fallback", "blocks before the fallback are not echoed")
+            check(r.results.count == 1 && r.results[0]["tool_use_id"] as? String == "x2", "only calls after the fallback are answered")
+        } else { check(false, "fallback parse") }
+
+        // 7. Speech labels
+        let s = makeAgent()
+        s.newUtterance(); s.update("open text", final: false)
+        let s1 = s.pendingSpeech()?["text"] as? String ?? ""
+        s.update("open textedit and write hello", final: true)
+        let s2 = s.pendingSpeech()?["text"] as? String ?? ""
+        check(s1.hasPrefix("[User speech (still talking)]"), "first speech label")
+        check(s2.hasPrefix("[Speech update, full words so far (finished talking)]"), "update label")
+        check(s.pendingSpeech() == nil, "no repeat when nothing new")
+
+        // 8. Request body
+        s.messages = [["role": "user", "content": [["type": "text", "text": "hi"]]]]
+        let body = s.requestBody()
+        let data = try? JSONSerialization.data(withJSONObject: body)
+        check(data != nil, "request body is valid JSON")
+        let tools = body["tools"] as! [[String: Any]]
+        check(tools[0].count == 1 && tools[0]["type"] as? String == "computer_toolset_20260801", "toolset entry has no name or size")
+        check((body["output_config"] as? [String: Any])?["effort"] as? String == "low", "effort set explicitly")
+        check(body["temperature"] == nil, "no sampling params")
+        check(s.betas().contains("thinking-display-updates-2026-08-18"), "updates beta header")
+
+        print(fails == 0 ? "ALL PASS" : "\(fails) FAILED")
+        return fails == 0
+    }
+}

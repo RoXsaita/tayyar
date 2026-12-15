@@ -1,0 +1,180 @@
+import AppKit
+import AVFoundation
+import Speech
+
+@MainActor final class App: NSObject, NSApplicationDelegate {
+    var cfg = Config.load()
+    var hud: HUD!
+    var exec: Executor!
+    var agent: Agent!
+    var listener: Listener!
+    let hotkey = HotKey()
+    let esc = EscWatch()
+    var status: NSStatusItem!
+
+    var listening = false
+    var tapMode = false
+    var pressAt = Date()
+    var lastEsc = Date.distantPast
+    var lastText = ""
+    var lastChange = Date()
+    var pauseTimer: Timer?
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        hud = HUD()
+        exec = Executor(cfg: cfg)
+        agent = Agent(cfg: cfg, exec: exec, hud: hud)
+        exec.onAction = { [weak self] s in self?.hud.show("◆ \(s)", self?.agent.heard ?? "") }
+        listener = Listener(locale: cfg.locale)
+        listener.onText = { [weak self] t, final in self?.heard(t, final: final) }
+
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        status.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "Tayyar")
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Tayyar: hold or tap ⌃⌥Space to talk", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "Esc Esc stops it", action: nil, keyEquivalent: "")
+        menu.addItem(.separator())
+        let dry = menu.addItem(withTitle: "Dry run (no clicks)", action: #selector(toggleDry(_:)), keyEquivalent: "")
+        dry.target = self; dry.state = cfg.dryRun ? .on : .off
+        let log = menu.addItem(withTitle: "Open log", action: #selector(openLog), keyEquivalent: "")
+        log.target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        status.menu = menu
+
+        hotkey.onDown = { [weak self] in self?.hotDown() }
+        hotkey.onUp = { [weak self] in self?.hotUp() }
+        let hk = hotkey.register()
+        askPermissions()
+        let tapOK = esc.start()
+        esc.onEsc = { [weak self] in self?.escPressed() }
+        Log.write("launch model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) onDevice=\(listener.onDevice) hotkey=\(hk) escTap=\(tapOK) key=\(agent.apiKey != nil) shot=\(exec.shotW)x\(exec.shotH)")
+        hud.show("✈︎ Tayyar is ready", agent.apiKey == nil ? "No API key yet" : "Hold or tap ⌃⌥Space and talk", hideAfter: 3)
+    }
+
+    func askPermissions() {
+        AVCaptureDevice.requestAccess(for: .audio) { ok in Log.write("mic permission \(ok)") }
+        SFSpeechRecognizer.requestAuthorization { s in Log.write("speech permission \(s.rawValue)") }
+        if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        Log.write("accessibility \(AXIsProcessTrustedWithOptions(opts))")
+    }
+
+    @objc func toggleDry(_ item: NSMenuItem) {
+        cfg.dryRun.toggle(); exec.dryRun = cfg.dryRun; agent.cfg.dryRun = cfg.dryRun
+        item.state = cfg.dryRun ? .on : .off
+    }
+
+    @objc func openLog() { NSWorkspace.shared.open(Log.url) }
+
+    // MARK: talk
+
+    func hotDown() {
+        if listening && tapMode { stopListening(); return }
+        pressAt = Date(); tapMode = false
+        startListening()
+    }
+
+    func hotUp() {
+        guard listening else { return }
+        if Date().timeIntervalSince(pressAt) < 0.35 { tapMode = true } else { stopListening() }
+    }
+
+    func startListening() {
+        agent.newUtterance()
+        lastText = ""; lastChange = Date()
+        do { try listener.start() } catch {
+            hud.show("✕ Microphone", (error as? ToolFail)?.msg ?? error.localizedDescription, hideAfter: 4); return
+        }
+        listening = true
+        Log.write("listen start")
+        hud.show("● Listening", "")
+        pauseTimer?.invalidate()
+        pauseTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+    }
+
+    func stopListening() {
+        guard listening else { return }
+        listening = false
+        pauseTimer?.invalidate()
+        Log.write("listen stop")
+        listener.stop()
+    }
+
+    func tick() {
+        guard listening else { return }
+        let quiet = Date().timeIntervalSince(lastChange) * 1000
+        let words = lastText.split(separator: " ").count
+        // Start acting on a short pause, before the sentence ends.
+        if words >= 2 && quiet >= cfg.startAfterPauseMs && !agent.running { agent.kick() }
+        if tapMode && !lastText.isEmpty && quiet >= cfg.tapSilenceMs { stopListening() }
+        if tapMode && lastText.isEmpty && quiet >= 6000 { stopListening() }
+    }
+
+    func heard(_ t: String, final: Bool) {
+        if t != lastText { lastText = t; lastChange = Date() }
+        agent.update(t, final: final)
+        if !agent.running || final { hud.show(final ? "◆ Working" : "● Listening", t) }
+        if final {
+            listening = false; pauseTimer?.invalidate()
+            Log.write("final speech: \(t.count) chars after \(String(format: "%.2f", Date().timeIntervalSince(pressAt)))s")
+            if t.isEmpty { hud.hide() } else { agent.kick() }
+        }
+    }
+
+    func escPressed() {
+        if agent.countdownActive { agent.countdownStopped = true; return }
+        if Date().timeIntervalSince(lastEsc) < 0.7 {
+            listener.cancel(); listening = false; pauseTimer?.invalidate()
+            agent.stopAll()
+            lastEsc = .distantPast
+        } else {
+            lastEsc = Date()
+        }
+    }
+}
+
+// MARK: command line
+
+let args = CommandLine.arguments
+if args.count > 1 {
+    Log.echo = true
+    let sema = DispatchSemaphore(value: 0)
+    Task { @MainActor in
+        switch args[1] {
+        case "--selftest": exit(await SelfTest.run() ? 0 : 1)
+        case "--locales":
+            for id in ["en-US", "en-GB", "ar-SA", "ar-AE", "ar-JO", "ar"] {
+                let r = SFSpeechRecognizer(locale: Locale(identifier: id))
+                print(id, r == nil ? "none" : "available=\(r!.isAvailable) onDevice=\(r!.supportsOnDeviceRecognition)")
+            }
+        case "--stt": await Listener.transcribeFile(args[2], locale: args.count > 3 ? args[3] : "en-US")
+        case "--shot":
+            let ex = Executor(cfg: Config.load())
+            do {
+                let b = try await ex.capture(region: nil)
+                try Data(base64Encoded: b)!.write(to: URL(fileURLWithPath: args[2]))
+                print("ok \(ex.shotW)x\(ex.shotH)")
+            } catch { print("fail: \((error as? ToolFail)?.msg ?? error.localizedDescription)") }
+        case "--status":
+            print("key present: \(loadAPIKey() != nil)")
+            print("screen recording: \(CGPreflightScreenCaptureAccess())")
+            print("accessibility: \(AXIsProcessTrusted())")
+            print("speech: \(SFSpeechRecognizer.authorizationStatus().rawValue) mic: \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        default: print("usage: Tayyar [--selftest | --locales | --stt FILE [locale] | --shot OUT.jpg | --status]")
+        }
+        exit(0)
+    }
+    _ = sema
+    RunLoop.main.run()
+} else {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let delegate = App()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
