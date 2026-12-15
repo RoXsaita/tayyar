@@ -103,7 +103,7 @@ struct APIError: Error { let status: Int; let msg: String }
             ],
             [
                 "name": "open_url",
-                "description": "Open a web address in the user's browser, in a new tab, and return when the page has loaded. Use it to go to a site, and for links that do a step directly: a Gmail draft with the fields filled (https://mail.google.com/mail/?view=cm&fs=1&to=ADDRESS&su=SUBJECT&body=BODY; it opens the draft and does not send it), a Google search (https://www.google.com/search?q=WORDS), a YouTube search (https://www.youtube.com/results?search_query=WORDS), a place on Google Maps (https://www.google.com/maps/search/PLACE). Percent-encode the values. http and https only.",
+                "description": "Open a web address in the user's browser, in a new tab, and return when the page has loaded. Use it to go to a site, and for links that do a step directly: a new Gmail message with the fields filled (https://mail.google.com/mail/?view=cm&fs=1&to=ADDRESS&su=SUBJECT&body=BODY; it opens the message and does not send it, and Gmail does not keep it yet: in the next turn, when you see the filled message, press cmd+s to save it as a draft), a Google search (https://www.google.com/search?q=WORDS), a YouTube search (https://www.youtube.com/results?search_query=WORDS), a place on Google Maps (https://www.google.com/maps/search/PLACE). Percent-encode the values. http and https only.",
                 "input_schema": [
                     "type": "object",
                     "properties": ["url": ["type": "string", "description": "The full address, starting with https://."]],
@@ -143,6 +143,7 @@ struct APIError: Error { let status: Int; let msg: String }
         sent = ""; sentFinal = false
         utteranceStart = Date(); firstActionLogged = false
         exec.prepared = []
+        earlyOpened = nil; earlyTask = nil
         prefetch()
         prewarm()
     }
@@ -177,9 +178,29 @@ struct APIError: Error { let status: Int; let msg: String }
 
     func update(_ text: String, final: Bool) {
         heard = text; heardFinal = final
-        if !text.isEmpty { exec.prepare(for: text) }      // reversible only: start a named app in the background
+        if !text.isEmpty { exec.prepare(for: text); earlyOpen(text, final: final) }
         let w = waiters; waiters = [:]
         for c in w.values { c.resume() }
+    }
+
+    var earlyOpened: String? = nil
+    var earlyTask: Task<Void, Never>? = nil
+
+    /// "Open the calculator and ...": brings the named app to the front while the user still talks, so the first
+    /// request shows the true screen and the model only has to act in the app. Only once per utterance, only when the
+    /// name is complete (a word follows it, or the words are final), never with user ink on the screen.
+    func earlyOpen(_ text: String, final: Bool) {
+        guard earlyOpened == nil, !running, !exec.dryRun, !exec.fakeShots, exec.magic?.strokes.isEmpty ?? true else { return }
+        let stable = final ? text : text.split(separator: " ").dropLast().joined(separator: " ")
+        guard let (name, _) = exec.appNamed(in: stable) else { return }
+        earlyOpened = name
+        earlyTask = Task { @MainActor in
+            let t0 = Date()
+            _ = try? await self.exec.openApp(name)
+            self.prefetchGen += 1                      // stop the screenshot loop: its next picture could be an old one
+            if let shot = try? await self.exec.capture(region: nil) { self.prefetched = (shot, Date()) }
+            Log.write(String(format: "early open %@ in %.2fs", name, Date().timeIntervalSince(t0)))
+        }
     }
 
     func waitForSpeech(timeout: Double) async {
@@ -292,12 +313,13 @@ struct APIError: Error { let status: Int; let msg: String }
             exec.magic?.working(false)
             exec.magic?.clearInk(after: 1.5)
         }
+        if let t = earlyTask { earlyTask = nil; await t.value }      // the named app is in front before the first look
         let fresh = messages.isEmpty || Date().timeIntervalSince(lastActive) > cfg.keepSessionSeconds
         if fresh { messages = []; taskCost = 0 }
         var content: [[String: Any]] = []
         if fresh {
             let f = DateFormatter(); f.dateFormat = "EEE d MMM yyyy, HH:mm"
-            content.append(["type": "text", "text": "Time now: \(f.string(from: Date())). Screen: \(exec.shotW)x\(exec.shotH) pixels. The current screen is attached."])
+            content.append(["type": "text", "text": "Time now: \(f.string(from: Date())). Screen: \(exec.shotW)x\(exec.shotH) pixels. Front app: \(exec.frontName()). The current screen is attached."])
         }
         guard let speech = pendingSpeech() else { return }
         content.append(speech)
@@ -336,6 +358,7 @@ struct APIError: Error { let status: Int; let msg: String }
             case "tool_use":
                 let anyError = round.results.contains { ($0["is_error"] as? Bool) == true }
                 if finishReply == nil { finishReply = Agent.doneReply(text: round.text, lastTool: round.lastTool) }
+                if finishReply != nil, !exec.frontMatches(speech: heard) { Log.write("DONE not believed: the named app is not in front"); finishReply = nil }
                 if finishReply != nil, !anyError, !heardFinal {
                     // The task ended while the microphone is still open (tap mode). Wait for the final words;
                     // if they are the same words, no closing round is needed.
@@ -356,7 +379,7 @@ struct APIError: Error { let status: Int; let msg: String }
                 if !anyError, !["screenshot", "zoom"].contains(round.lastTool), !c.isEmpty, let shot = try? await exec.capture(region: nil) {
                     var last = c[c.count - 1]
                     var parts: [[String: Any]] = (last["content"] as? [[String: Any]]) ?? [["type": "text", "text": (last["content"] as? String) ?? "OK"]]
-                    parts.append(["type": "text", "text": "The screen after these actions:"])
+                    parts.append(["type": "text", "text": "Front app: \(exec.frontName()). The screen after these actions:"])
                     parts.append(ToolOut.image(shot).content[0])
                     last["content"] = parts
                     c[c.count - 1] = last

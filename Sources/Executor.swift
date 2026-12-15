@@ -114,7 +114,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             post(e)
             return .text("OK")
         case "type":
-            guard var t = input["text"] as? String else { throw ToolFail("type needs text.") }
+            guard var t = input["text"] as? String, !t.isEmpty else { throw ToolFail("type needs text. Send the full text to type.") }
             if !dryRun { t = Executor.calcFix(t, frontBundle: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) }
             note("Typing “\(t.prefix(40))”")
             magic?.say("⌨︎  " + String(t.prefix(60)))
@@ -134,7 +134,8 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
                     if combos.count > 1 && !dryRun { try? await Task.sleep(nanoseconds: 10_000_000) }   // 22 ms a key in a sequence
                 }
             }
-            return .text("OK")
+            // The count stops the model from sending the same keys again when the screen looks the same.
+            return .text(combos.count * n > 1 ? "Pressed \(combos.count * n) keys. All of them were sent." : "OK")
         case "hold_key":
             guard let t = input["text"] as? String, let combo = parseCombo(t) else { throw ToolFail("Unknown key: \(input["text"] ?? "")") }
             let d = max(0, min(300, num(input["duration"] ?? 1) ?? 1))
@@ -400,9 +401,24 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         magic?.say("↗︎  " + (url.host ?? "link"))
         if dryRun { trace.append("url \(t)"); return "Opened \(url.host ?? t) (dry run)." }
         let t0 = Date()
+        // The browser's window title tells when the new page has arrived; then the screen must stand still.
+        let browser = NSWorkspace.shared.urlForApplication(toOpen: url).flatMap { running($0) }
+        let before = browser.flatMap { Executor.windowTitle(pid: $0.processIdentifier) }
         guard NSWorkspace.shared.open(url) else { throw ToolFail("The browser did not open this address.") }
         lastInputAt = Date()
-        await settle(cap: 5, frames: 4, minTime: 0.5)
+        if let b = browser ?? NSWorkspace.shared.urlForApplication(toOpen: url).flatMap({ running($0) }) {
+            var changed = false
+            while Date().timeIntervalSince(t0) < 4 && !stopped {
+                try? await Task.sleep(nanoseconds: 60_000_000)
+                guard let now = Executor.windowTitle(pid: b.processIdentifier) else { break }
+                if now != before { changed = true }
+                if changed && !Executor.loadingTitle(now, host: url.host ?? "") { break }
+            }
+            Log.write(String(format: "open_url: page title after %.2fs", Date().timeIntervalSince(t0)))
+            await settle(cap: 3, frames: 6, minTime: 0.3)
+        } else {
+            await settle(cap: 5, frames: 4, minTime: 0.5)
+        }
         Log.write(String(format: "open_url %@: loaded in %.2fs", url.host ?? "", Date().timeIntervalSince(t0)))
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "the browser"
         return "Opened in \(front). The page has loaded."
@@ -419,6 +435,33 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
 
     /// Types text one character per key event. On a US/ABC layout, ASCII characters use their real key code
     /// (apps such as Calculator read key codes). The Unicode string is always set too, so other apps get the right character.
+    /// False when the words name an app to open and another app is in front: a "DONE" claim is then not believed.
+    func frontMatches(speech: String) -> Bool {
+        guard !dryRun, !fakeShots, let (_, url) = appNamed(in: speech) else { return true }
+        return NSWorkspace.shared.frontmostApplication?.bundleURL?.standardizedFileURL == url.standardizedFileURL
+    }
+
+    /// The title of an app's focused window, read through accessibility (nil when the app gives none).
+    static func windowTitle(pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var w: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &w) == .success, let win = w else { return nil }
+        var t: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(win as! AXUIElement, kAXTitleAttribute as CFString, &t) == .success else { return nil }
+        return t as? String
+    }
+
+    /// True while a browser tab still shows a placeholder title (the address, "Untitled", "New Tab", "Loading").
+    static func loadingTitle(_ title: String, host: String) -> Bool {
+        let t = title.lowercased()
+        let h = host.lowercased().replacingOccurrences(of: "www.", with: "")
+        return t.isEmpty || t.hasPrefix("untitled") || t.hasPrefix("new tab") || t.hasPrefix("loading") || t.hasPrefix("about:blank")
+            || t.hasPrefix("http") || (!h.isEmpty && (t.hasPrefix(h) || t.hasPrefix("www." + h)))
+    }
+
+    func frontName() -> String { dryRun || fakeShots ? "unknown" : (NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown") }
+
     /// A sum typed into Calculator without "=" shows no result. Add the "=".
     static func calcFix(_ t: String, frontBundle: String?) -> String {
         guard frontBundle == "com.apple.calculator", t.count >= 3, !t.contains("="), !t.contains("\n"),

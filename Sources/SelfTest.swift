@@ -209,6 +209,10 @@ import Foundation
               && !Agent.mayFinish(anyError: false, heardFinal: false, same: true) && !Agent.mayFinish(anyError: false, heardFinal: true, same: false),
               "DONE counts only with no failed action and unchanged final words")
 
+        check(Executor.loadingTitle("mail.google.com/mail/u/0/?fs=1 - Google Chrome", host: "mail.google.com") && Executor.loadingTitle("Untitled - Google Chrome", host: "x.com")
+              && Executor.loadingTitle("New Tab - Google Chrome", host: "x.com") && !Executor.loadingTitle("Compose Mail - me - Gmail - Google Chrome", host: "mail.google.com"),
+              "browser tab title: placeholder or real page")
+
         // 7. Speech labels
         let s = makeAgent()
         s.newUtterance(); s.update("open text", final: false)
