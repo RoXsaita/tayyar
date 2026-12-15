@@ -26,7 +26,7 @@ A voice pilot for the Mac, built on Claude computer use. It copies the public be
 - `Sources/` Swift, one binary. `Agent.swift` (API loop, raw HTTP + SSE), `Executor.swift` (screenshots, mouse, keys), `Input.swift` (speech, hotkey, Esc watch), `HUD.swift`, `main.swift`, `SelfTest.swift`.
 - `./build.sh` builds `~/Library/Caches/tayyar-build/Tayyar.app`; `./build.sh install` copies it to `~/Applications`.
 - Settings: `~/.config/tayyar/config.json`, any of: `model`, `effort`, `locale` (`en-US`, `ar-SA`), `countdownSeconds`, `dryRun`, `glideMs`, `maxShotWidth`, `keepSessionSeconds`, `startAfterPauseMs`, `tapSilenceMs`, `fallbacks`, `showUpdates`.
-- API key: `ANTHROPIC_API_KEY=...` line in `~/.config/capcutctl/secrets.env`. Never printed.
+- Credential: the `ant auth login` sign-in (brew install anthropics/tap/ant), token fetched at run time with `ant auth print-credentials --access-token`. A key line `ANTHROPIC_API_KEY=...` in `~/.config/capcutctl/secrets.env` wins if present. Never printed.
 - Log: `~/Library/Logs/Tayyar/tayyar.log` (timings, token use and cost per round; no screenshots, no key).
 
 ## Tests

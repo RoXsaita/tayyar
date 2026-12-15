@@ -74,3 +74,45 @@ enum Log {
         }
     }
 }
+
+/// Credential for the API. A key from the secrets file wins; otherwise the `ant auth login` sign-in,
+/// whose short-lived token comes from `ant auth print-credentials --access-token`. Never logged.
+final class Auth {
+    let key: String?
+    var token: String?
+    var tokenAt = Date.distantPast
+    let antPath: String? = ["/opt/homebrew/bin/ant", "/usr/local/bin/ant"].first { FileManager.default.isExecutableFile(atPath: $0) }
+
+    init() { key = loadAPIKey() }
+
+    var kind: String { key != nil ? "key" : antSignedIn() ? "ant sign-in" : "none" }
+
+    /// True when `ant auth status` shows an active profile. Reads status only, not the token.
+    func antSignedIn() -> Bool {
+        guard let out = run(["auth", "status"]) else { return false }
+        return out.contains("(active) * Profile")
+    }
+
+    func run(_ args: [String]) -> String? {
+        guard let ant = antPath else { return nil }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: ant); p.arguments = args
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = Pipe()
+        do { try p.run() } catch { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
+    }
+
+    /// Sets the auth header on a request. Returns false if there is no credential.
+    func apply(to req: inout URLRequest, forceRefresh: Bool = false) -> Bool {
+        if let k = key { req.setValue(k, forHTTPHeaderField: "x-api-key"); return true }
+        if forceRefresh || token == nil || Date().timeIntervalSince(tokenAt) > 600 {
+            token = run(["auth", "print-credentials", "--access-token"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if token?.isEmpty ?? true { token = nil }
+            tokenAt = Date()
+        }
+        guard let t = token else { return false }
+        req.setValue("Bearer " + t, forHTTPHeaderField: "authorization")
+        return true
+    }
+}

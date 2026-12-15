@@ -57,8 +57,8 @@ import Speech
             if self.esc.tap == nil && !self.esc.start() { return (false, "The Esc stop key cannot start. Allow Accessibility or Input Monitoring for Tayyar.") }
             return (true, "")
         }
-        Log.write("launch model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) onDevice=\(listener.onDevice) hotkey=\(hk) escTap=\(tapOK) key=\(agent.apiKey != nil) shot=\(exec.shotW)x\(exec.shotH)")
-        hud.show("✈︎ Tayyar is ready", agent.apiKey == nil ? "No API key yet" : "Hold or tap the right ⌥ key and talk", hideAfter: 3)
+        Log.write("launch model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) onDevice=\(listener.onDevice) hotkey=\(hk) escTap=\(tapOK) auth=\(agent.auth.kind) shot=\(exec.shotW)x\(exec.shotH)")
+        hud.show("✈︎ Tayyar is ready", !agent.hasCredential ? "Not signed in to the Claude API yet" : "Hold or tap the right ⌥ key and talk", hideAfter: 3)
     }
 
     func askPermissions() {
@@ -191,7 +191,7 @@ if args.count > 1 {
                 print("ok \(ex.shotW)x\(ex.shotH)")
             } catch { print("fail: \((error as? ToolFail)?.msg ?? error.localizedDescription)") }
         case "--status":
-            print("key present: \(loadAPIKey() != nil)")
+            print("credential: \(Auth().kind)")
             print("screen recording: \(CGPreflightScreenCaptureAccess())")
             print("accessibility: \(AXIsProcessTrusted())")
             print("speech: \(SFSpeechRecognizer.authorizationStatus().rawValue) mic: \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")

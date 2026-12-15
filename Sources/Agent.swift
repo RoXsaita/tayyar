@@ -40,7 +40,8 @@ struct APIError: Error { let status: Int; let msg: String }
     var cfg: Config
     let exec: Executor
     let hud: HUD
-    var apiKey: String?
+    let auth = Auth()
+    var hasCredential = false
 
     var messages: [[String: Any]] = []
     var lastActive = Date.distantPast
@@ -69,7 +70,7 @@ struct APIError: Error { let status: Int; let msg: String }
     init(cfg: Config, exec: Executor, hud: HUD) {
         self.cfg = cfg; self.exec = exec; self.hud = hud
         useFallbacks = cfg.fallbacks; useUpdates = cfg.showUpdates
-        apiKey = loadAPIKey()
+        hasCredential = auth.kind != "none"
     }
 
     var tools: [[String: Any]] {
@@ -104,7 +105,7 @@ struct APIError: Error { let status: Int; let msg: String }
 
     /// While the user talks: write tools + system prompt to the prompt cache (max_tokens 0) and open the connection.
     func prewarm() {
-        guard let key = apiKey, !running, Date().timeIntervalSince(lastWarm) > 240 else { return }
+        guard hasCredential, !running, Date().timeIntervalSince(lastWarm) > 240 else { return }
         lastWarm = Date()
         var body = requestBody()
         body["max_tokens"] = 0
@@ -114,7 +115,7 @@ struct APIError: Error { let status: Int; let msg: String }
         var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "content-type")
-        req.setValue(key, forHTTPHeaderField: "x-api-key")
+        guard auth.apply(to: &req) else { return }
         req.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
         let b = betas().filter { !$0.hasPrefix("server-side-fallback") }
         if !b.isEmpty { req.setValue(b.joined(separator: ","), forHTTPHeaderField: "anthropic-beta") }
@@ -172,8 +173,9 @@ struct APIError: Error { let status: Int; let msg: String }
             Log.write("kick refused: \(why)")
             return
         }
-        guard apiKey != nil else {
-            hud.show("✕ No API key", "Add ANTHROPIC_API_KEY to ~/.config/capcutctl/secrets.env")
+        if !hasCredential { hasCredential = auth.kind != "none" }
+        guard hasCredential else {
+            hud.show("✕ Not signed in", "Run: ant auth login")
             Log.write("kick refused: no API key")
             return
         }
@@ -312,9 +314,15 @@ struct APIError: Error { let status: Int; let msg: String }
         return b
     }
 
+    var retryAuth = false
+
     func stream() async throws -> Round {
         for attempt in 0..<3 {
-            do { return try await streamOnce() } catch let e as APIError where e.status == 400 && attempt < 2 {
+            do { return try await streamOnce() }
+            catch let e as APIError where e.status == 401 && attempt == 0 && auth.key == nil {
+                retryAuth = true; Log.write("401: refreshing the sign-in token"); continue
+            }
+            catch let e as APIError where e.status == 400 && attempt < 2 {
                 // Drop an optional beta feature the API refuses, then retry once.
                 let m = e.msg.lowercased()
                 if useFallbacks && m.contains("fallback") { useFallbacks = false; Log.write("fallbacks off: \(e.msg)"); continue }
@@ -326,12 +334,12 @@ struct APIError: Error { let status: Int; let msg: String }
     }
 
     func streamOnce() async throws -> Round {
-        guard let key = apiKey else { throw APIError(status: 401, msg: "No API key.") }
         var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         req.httpMethod = "POST"
         req.timeoutInterval = 120
         req.setValue("application/json", forHTTPHeaderField: "content-type")
-        req.setValue(key, forHTTPHeaderField: "x-api-key")
+        guard auth.apply(to: &req, forceRefresh: retryAuth) else { throw APIError(status: 401, msg: "Not signed in. Run: ant auth login") }
+        retryAuth = false
         req.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
         let b = betas(); if !b.isEmpty { req.setValue(b.joined(separator: ","), forHTTPHeaderField: "anthropic-beta") }
         req.httpBody = try JSONSerialization.data(withJSONObject: requestBody())
