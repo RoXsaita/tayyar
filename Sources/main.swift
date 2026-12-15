@@ -50,7 +50,7 @@ import Speech
         let tapOK = esc.start()
         esc.onEsc = { [weak self] in self?.escPressed() }
         esc.onRightOption = { [weak self] down in self?.rightOption(down) }
-        esc.onOtherKey = { [weak self] in self?.chord = true }
+        esc.onOtherKey = { [weak self] in guard let self else { return }; self.chord = true; if self.esc.rightOptionDown { self.cancelChord() } }
         agent.canAct = { [weak self] in
             guard let self else { return (false, "") }
             if !AXIsProcessTrusted() { return (false, "Allow Accessibility for Tayyar in System Settings, Privacy.") }
@@ -58,6 +58,7 @@ import Speech
             return (true, "")
         }
         Log.write("launch model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) onDevice=\(listener.onDevice) hotkey=\(hk) escTap=\(tapOK) auth=\(agent.auth.kind) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) shot=\(exec.shotW)x\(exec.shotH)")
+        agent.auth.refreshInBackground()
         hud.show("✈︎ Tayyar is ready", !agent.hasCredential ? "Not signed in to the Claude API yet" : "Hold or tap the right ⌥ key and talk", hideAfter: 3)
     }
 
@@ -83,21 +84,28 @@ import Speech
     var roptAt = Date()
     var roptHolding = false
 
+    var roptStopTap = false
+
+    /// The mic starts at once on key down, so the first word is never clipped. A chord (right Option + another key) cancels it.
     func rightOption(_ down: Bool) {
         if down {
-            chord = false; roptAt = Date(); roptHolding = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                guard let self, self.esc.rightOptionDown, !self.chord, !self.listening else { return }
-                self.roptHolding = true
-                self.pressAt = Date(); self.tapMode = false
-                self.startListening()
-            }
+            chord = false; roptAt = Date()
+            if listening && tapMode { roptStopTap = true; return }
+            roptStopTap = false
+            pressAt = Date(); tapMode = false
+            startListening()
         } else {
-            if roptHolding { roptHolding = false; stopListening(); return }
-            guard !chord, Date().timeIntervalSince(roptAt) < 0.3 else { return }
-            if listening && tapMode { stopListening(); return }
-            if !listening { pressAt = Date(); tapMode = true; startListening() }
+            if roptStopTap { roptStopTap = false; stopListening(); return }
+            if chord { cancelChord(); return }
+            if Date().timeIntervalSince(roptAt) < 0.3 { tapMode = true } else { stopListening() }
         }
+    }
+
+    func cancelChord() {
+        guard listening, lastText.isEmpty, !agent.running else { return }
+        listener.cancel(); listening = false; pauseTimer?.invalidate()
+        Log.write("listen cancel: chord")
+        hud.hide()
     }
 
     func hotDown() {
@@ -113,16 +121,16 @@ import Speech
     }
 
     func startListening() {
-        agent.newUtterance()
         lastText = ""; lastChange = Date()
         do { try listener.start() } catch {
             hud.show("✕ Microphone", (error as? ToolFail)?.msg ?? error.localizedDescription, hideAfter: 4); return
         }
+        agent.newUtterance()                 // screenshot + warm-up after the mic runs
         listening = true
         Log.write("listen start")
         hud.show("● Listening", "")
         pauseTimer?.invalidate()
-        pauseTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        pauseTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
     }
@@ -191,7 +199,9 @@ if args.count > 1 {
             var last = Date.distantPast
             esc.onEsc = { if ag.countdownActive { ag.countdownStopped = true } else if Date().timeIntervalSince(last) < 0.7 { ag.stopAll() } else { last = Date() } }
             ag.newUtterance()
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            // Speaking a sentence takes about 3 s; the warm-up runs in that time. The timer then starts when the words are final.
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            ag.utteranceStart = Date()
             ag.update(args[2], final: true)
             ag.running = true
             await ag.runTask()

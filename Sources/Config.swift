@@ -2,12 +2,13 @@ import Foundation
 
 /// Settings. Optional file: ~/.config/tayyar/config.json (any subset of the keys below).
 struct Config {
-    var model = "claude-opus-5-5"
+    var model = "claude-haiku-5-5"   // fastest; set "model" in ~/.config/tayyar/config.json for Opus
     var effort = "low"              // low | medium | high
     var locale = "en-US"            // speech locale, e.g. "ar-SA"
     var countdownSeconds = 3.0      // before risky actions
     var dryRun = false              // true: real screenshots, no clicks or keys
-    var glideMs = 120.0             // visible cursor glide before a click
+    var haikuThinkingOff = true    // Haiku answers without thinking first (faster)
+    var glideMs = 40.0             // visible cursor glide before a click
     var maxShotWidth = 1728.0       // screenshot width sent to Claude (points)
     var keepSessionSeconds = 120.0  // a new hotkey press within this time steers the same task
     var startAfterPauseMs = 350.0   // start acting when words stop changing for this long
@@ -28,6 +29,7 @@ struct Config {
         if let v = d["countdownSeconds"] as? Double { c.countdownSeconds = v }
         if let v = d["dryRun"] as? Bool { c.dryRun = v }
         if let v = d["glideMs"] as? Double { c.glideMs = v }
+        if let v = d["haikuThinkingOff"] as? Bool { c.haikuThinkingOff = v }
         if let v = d["maxShotWidth"] as? Double { c.maxShotWidth = v }
         if let v = d["keepSessionSeconds"] as? Double { c.keepSessionSeconds = v }
         if let v = d["startAfterPauseMs"] as? Double { c.startAfterPauseMs = v }
@@ -85,6 +87,21 @@ final class Auth {
 
     init() { key = loadAPIKey() }
 
+    func fetchToken() -> String? {
+        let t = run(["auth", "print-credentials", "--access-token"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (t?.isEmpty ?? true) ? nil : t
+    }
+
+    /// Gets a fresh token off the main thread (the ant process takes ~0.2 s).
+    func refreshInBackground() {
+        guard key == nil else { return }
+        tokenAt = Date()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let t = self.fetchToken()
+            DispatchQueue.main.async { if let t { self.token = t; self.tokenAt = Date() } }
+        }
+    }
+
     var kind: String { key != nil ? "key" : antSignedIn() ? "ant sign-in" : "none" }
 
     /// True when `ant auth status` shows an active profile. Reads status only, not the token.
@@ -106,10 +123,10 @@ final class Auth {
     /// Sets the auth header on a request. Returns false if there is no credential.
     func apply(to req: inout URLRequest, forceRefresh: Bool = false) -> Bool {
         if let k = key { req.setValue(k, forHTTPHeaderField: "x-api-key"); return true }
-        if forceRefresh || token == nil || Date().timeIntervalSince(tokenAt) > 600 {
-            token = run(["auth", "print-credentials", "--access-token"])?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if token?.isEmpty ?? true { token = nil }
-            tokenAt = Date()
+        if forceRefresh || token == nil {
+            token = fetchToken(); tokenAt = Date()
+        } else if Date().timeIntervalSince(tokenAt) > 600 {
+            refreshInBackground()            // the old token is still valid; never block the request
         }
         guard let t = token else { return false }
         req.setValue("Bearer " + t, forHTTPHeaderField: "authorization")

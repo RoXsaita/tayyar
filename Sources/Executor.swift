@@ -128,9 +128,10 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             await press(combo, hold: d)
             return .text("OK")
         case "wait":
-            let d = max(0, min(1.0, num(input["duration"] ?? 1) ?? 1))   // capped: long waits were the biggest time sink
-            note("Waiting \(d)s")
-            try await sleep(d)
+            // Waits only until the screen stops changing, at most the asked time (capped at 1.5 s).
+            let d = max(0, min(1.5, num(input["duration"] ?? 1) ?? 1))
+            note("Waiting")
+            if dryRun || fakeShots { try await sleep(min(d, 0.05)) } else { await settle(cap: d) }
             return .text("OK")
         default:
             throw ToolFail("Unknown action \(name).")
@@ -193,6 +194,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         e.setIntegerValueField(.eventSourceUserData, value: MAGIC)
         if dryRun { trace.append("event \(e.type.rawValue)"); return }
         e.post(tap: .cghidEventTap)
+        lastInputAt = Date()
     }
 
     func mouse(_ t: CGEventType, at p: CGPoint, flags: CGEventFlags, button: CGMouseButton = .left, clicks: Int = 1) -> CGEvent? {
@@ -265,6 +267,18 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         guard !n.isEmpty, !n.contains("/") else { throw ToolFail("Give the app name only, e.g. Calculator.") }
         note("Opening \(n)")
         if dryRun { trace.append("open \(n)"); return "\(n) is frontmost (dry run)." }
+        let key0 = n.lowercased().replacingOccurrences(of: ".app", with: "")
+        // Already running: bring it to the front, no new process.
+        if let app = NSWorkspace.shared.runningApplications.first(where: { $0.activationPolicy == .regular && ($0.localizedName?.lowercased() ?? "") == key0 }) {
+            app.activate()
+            let t0 = Date()
+            while Date().timeIntervalSince(t0) < 1.5 {
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier {
+                    return "\(app.localizedName ?? n) is open and frontmost."
+                }
+                try? await Task.sleep(nanoseconds: 15_000_000)
+            }
+        }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = ["-a", n]
@@ -277,7 +291,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         while Date().timeIntervalSince(t0) < 4 {
             if let f = NSWorkspace.shared.frontmostApplication,
                (f.localizedName?.lowercased() ?? "").contains(key) || (f.bundleURL?.lastPathComponent.lowercased() ?? "").contains(key) {
-                try? await Task.sleep(nanoseconds: 250_000_000)   // let the window draw
+                await settle(cap: 0.8)     // a new launch: wait until its window stops drawing, or keys get lost
                 return "\(f.localizedName ?? n) is open and frontmost."
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
@@ -328,12 +342,15 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         if !dryRun { pb.clearContents(); pb.setString(t, forType: .string) }
         await press(KeyCombo(flags: .maskCommand, modCodes: [55], code: 9, label: "cmd+v"))
         if dryRun { return }
-        try? await Task.sleep(nanoseconds: 350_000_000)
-        pb.clearContents()
-        let items: [NSPasteboardItem] = saved.map { pairs in
-            let it = NSPasteboardItem(); for (ty, d) in pairs { it.setData(d, forType: ty) }; return it
+        // Restore the old clipboard later, without blocking the next action.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            pb.clearContents()
+            let items: [NSPasteboardItem] = saved.map { pairs in
+                let it = NSPasteboardItem(); for (ty, d) in pairs { it.setData(d, forType: ty) }; return it
+            }
+            if !items.isEmpty { pb.writeObjects(items) }
         }
-        if !items.isEmpty { pb.writeObjects(items) }
     }
 
     /// After a stop: release the mouse button and every modifier.
@@ -346,11 +363,11 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
     // MARK: screen
 
     var filterCache: (SCContentFilter, Date)?
+    var lastInputAt = Date.distantPast
 
-    func capture(region: CGRect?) async throws -> String {
-        if fakeShots { return Executor.placeholderJPEG(w: region == nil ? shotW : 200, h: region == nil ? shotH : 120) }
-        let filter: SCContentFilter
-        if let (f, t) = filterCache, Date().timeIntervalSince(t) < 5 { filter = f } else {
+    func currentFilter() async throws -> SCContentFilter {
+        if let (f, t) = filterCache, Date().timeIntervalSince(t) < 60 { return f }
+        do {
             let content: SCShareableContent
             do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
             catch { throw ToolFail("Screen capture is not allowed. Grant Screen Recording to Tayyar.") }
@@ -359,9 +376,15 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             }
             let me = ProcessInfo.processInfo.processIdentifier
             let mine = content.applications.filter { $0.processID == me }
-            filter = SCContentFilter(display: display, excludingApplications: mine, exceptingWindows: [])
+            let filter = SCContentFilter(display: display, excludingApplications: mine, exceptingWindows: [])
             filterCache = (filter, Date())
+            return filter
         }
+    }
+
+    func capture(region: CGRect?) async throws -> String {
+        if fakeShots { return Executor.placeholderJPEG(w: region == nil ? shotW : 200, h: region == nil ? shotH : 120) }
+        let filter = try await currentFilter()
         let cfg = SCStreamConfiguration()
         cfg.showsCursor = true
         if let r = region {
@@ -371,11 +394,61 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         } else {
             cfg.width = shotW; cfg.height = shotH
         }
-        let img = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-        guard let data = NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.8]) else {
+        var img = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        // Settle: right after an input, take frames until two match (cap 1.2 s after the input). This replaces fixed waits.
+        if !dryRun {
+            var prev = Executor.thumb(img)
+            while Date().timeIntervalSince(lastInputAt) < 0.8 {
+                try? await Task.sleep(nanoseconds: 70_000_000)
+                let next = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+                let t = Executor.thumb(next)
+                img = next
+                if Executor.same(prev, t) { break }
+                prev = t
+            }
+        }
+        guard let data = NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.6]) else {
             throw ToolFail("Could not encode the screenshot.")
         }
         return data.base64EncodedString()
+    }
+
+    /// Returns when two screen frames 70 ms apart look the same, or after cap seconds.
+    func settle(cap: Double) async {
+        let t0 = Date()
+        guard let f = try? await currentFilter() else { try? await sleep(min(cap, 0.3)); return }
+        let c = SCStreamConfiguration(); c.width = 256; c.height = 160; c.showsCursor = false
+        var prev: [UInt8]? = nil
+        while Date().timeIntervalSince(t0) < cap && !stopped {
+            if let img = try? await SCScreenshotManager.captureImage(contentFilter: f, configuration: c) {
+                let t = Executor.thumb(img)
+                if let p = prev, Executor.same(p, t) { break }
+                prev = t
+            }
+            try? await Task.sleep(nanoseconds: 70_000_000)
+        }
+        Log.write(String(format: "settled in %.2fs", Date().timeIntervalSince(t0)))
+    }
+
+    /// A 64x40 grey thumbnail, to compare two frames.
+    static func thumb(_ img: CGImage) -> [UInt8] {
+        let w = 64, h = 40
+        var px = [UInt8](repeating: 0, count: w * h)
+        px.withUnsafeMutableBytes { buf in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+            ctx.interpolationQuality = .low
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        return px
+    }
+
+    /// True when two thumbnails differ only a little (a blinking caret or cursor).
+    static func same(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+        guard a.count == b.count else { return false }
+        var diff = 0
+        for i in 0..<a.count { diff += abs(Int(a[i]) - Int(b[i])) }
+        return diff < a.count * 2 / 10        // mean difference under 0.2 grey level
     }
 
     static func placeholderJPEG(w: Int, h: Int) -> String {

@@ -12,7 +12,10 @@ How the user's words reach you:
 
 How to act:
 - Speed matters most. Use open_app to open or switch apps. Prefer keyboard shortcuts and typing (URLs, numbers, text) over clicking through menus or buttons.
-- Do not use wait unless a web page is still loading; waits are capped at 1 second. Prefer zoom on the area you need over a full screenshot to check a result.
+- When your batch surely completes the task, end it with finish and your one-sentence reply; this saves a whole round. Example: open_app Calculator, type "12*37=", finish. Do not press Return after a typed "=": in Calculator Return repeats the last operation.
+- Press Return after typing only when the app needs it to submit (Spotlight, an address bar, a search box).
+- Do not use wait. Screenshots and zooms already wait until the screen stops changing, and open_app waits for the app.
+- Do not take a screenshot or zoom only to confirm a predictable result (opening an app, typing, a shortcut). Put finish in the same batch instead. Look only when you need to find something on the screen. Prefer zoom on the area you need over a full screenshot to check a result.
 - This is macOS. Shortcuts use cmd (key text like "cmd+t", "cmd+l", "return").
 - When you can predict the result, do several actions in one turn, and end the group with a screenshot to check it.
 - Coordinates are pixels in the latest full screenshot.
@@ -55,6 +58,7 @@ struct APIError: Error { let status: Int; let msg: String }
     var heard = "", heardFinal = true
     var sent = "", sentFinal = true
     var utteranceStart = Date()
+    var finishReply: String? = nil
     var firstActionLogged = false
     var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
     var nextWaiter = 0
@@ -78,6 +82,17 @@ struct APIError: Error { let status: Int; let msg: String }
     var tools: [[String: Any]] {
         [
             ["type": "computer_toolset_20260801"],
+            [
+                "name": "finish",
+                "description": "End the task in this same turn, without another look. Put it LAST in a batch when you are sure the batch completes the task (for example you typed the calculation, or the answer is already on screen). If a call before it fails, the task does not end. If you are not sure, check with zoom first and finish in the next turn.",
+                "input_schema": [
+                    "type": "object",
+                    "properties": ["reply": ["type": "string", "description": "The one short sentence for the user, in the language they spoke."]],
+                    "required": ["reply"],
+                    "additionalProperties": false,
+                ],
+                "strict": true,
+            ],
             [
                 "name": "open_app",
                 "description": "Open a Mac app, or bring it to the front, by its name (e.g. 'Calculator', 'Google Chrome', 'Notes'). Returns when the app is frontmost. Faster than Spotlight. You can type into the app right after it in the same turn.",
@@ -118,7 +133,7 @@ struct APIError: Error { let status: Int; let msg: String }
 
     /// While the user talks: write tools + system prompt to the prompt cache (max_tokens 0) and open the connection.
     func prewarm() {
-        guard hasCredential, !running, Date().timeIntervalSince(lastWarm) > 240 else { return }
+        guard hasCredential, !running, Date().timeIntervalSince(lastWarm) > 20 else { return }
         lastWarm = Date()
         var body = requestBody()
         body["max_tokens"] = 0
@@ -212,7 +227,11 @@ struct APIError: Error { let status: Int; let msg: String }
         prefetched = nil
         if shot == nil { shot = try? await exec.capture(region: nil) }
         if let s = shot { content.append(ToolOut.image(s).content[0]) }
-        messages.append(["role": "user", "content": content])
+        if let last = messages.last, last["role"] as? String == "user", var old = last["content"] as? [[String: Any]] {
+            old.append(contentsOf: content); messages[messages.count - 1]["content"] = old
+        } else {
+            messages.append(["role": "user", "content": content])
+        }
         Log.write("task start fresh=\(fresh) speech=\(sent.count) chars final=\(sentFinal)")
 
         var rounds = 0
@@ -220,6 +239,7 @@ struct APIError: Error { let status: Int; let msg: String }
             rounds += 1
             if rounds > maxRounds { hud.show("■ Stopped", "Too many steps.", hideAfter: 4); Log.write("stop: max rounds"); messages = []; return }
             confirmedInTurn = false
+            finishReply = nil
             let round: Round
             do { round = try await stream() } catch {
                 if Task.isCancelled || exec.stopped { return }
@@ -233,6 +253,14 @@ struct APIError: Error { let status: Int; let msg: String }
             messages.append(["role": "assistant", "content": round.echo])
             switch round.stop {
             case "tool_use":
+                let anyError = round.results.contains { ($0["is_error"] as? Bool) == true }
+                if let reply = finishReply, !anyError, heardFinal, heard == sent {
+                    // The model ended the task inside its batch: keep the history valid, skip the closing round.
+                    messages.append(["role": "user", "content": round.results])
+                    Log.write(String(format: "task done in %.1fs (finish), cost about $%.3f", Date().timeIntervalSince(utteranceStart), taskCost))
+                    hud.show("✓ Done", reply, hideAfter: 6)
+                    return
+                }
                 var c = round.results
                 if let s = pendingSpeech() { c.append(s) }
                 messages.append(["role": "user", "content": c])
@@ -319,6 +347,7 @@ struct APIError: Error { let status: Int; let msg: String }
             "messages": messages,
         ]
         if useUpdates { body["thinking"] = ["type": "adaptive", "display": "updates"] }
+        else if cfg.model.contains("haiku") && cfg.haikuThinkingOff { body["thinking"] = ["type": "disabled"] }   // Haiku: act at once
         if useFallbacks { body["fallbacks"] = "default" }
         return body
     }
@@ -500,6 +529,12 @@ struct APIError: Error { let status: Int; let msg: String }
             } catch let e as ToolFail { fail("Error: \(e.msg)") } catch { fail("Error: \(error.localizedDescription)") }
             return res
         }
+        if name == "finish" && toolset == nil {
+            finishReply = (input["reply"] as? String) ?? "Done."
+            res["content"] = "Finished."
+            return res
+        }
+        finishReply = nil      // a call after finish cancels it
         if name == "open_app" && toolset == nil {
             guard let n = input["name"] as? String else { fail("INVALID_INPUT: name must be a string."); return res }
             do { res["content"] = try await exec.openApp(n) }
