@@ -217,6 +217,31 @@ import Foundation
               && !Executor.gmailCompose(URL(string: "https://mail.google.com/mail/u/0/#inbox")!) && !Executor.gmailCompose(URL(string: "https://example.com/?view=cm")!),
               "Gmail compose link is recognised")
 
+        check(Agent.firstClause("Open my Gmail and write a draft") == "Open my Gmail" && Agent.firstClause("Open my Gmail and") == nil
+              && Agent.firstClause("Open Gmail") == nil && Agent.firstClause("and then open Notes please") == nil
+              && Agent.firstClause("Go to YouTube, search for cats") == "Go to YouTube,", "first clause of a sentence")
+        check(Agent.safeEarly(name: "open_app", input: ["name": "Notes"]) && Agent.safeEarly(name: "open_url", input: ["url": "https://play2048.co"])
+              && !Agent.safeEarly(name: "open_url", input: ["url": "https://mail.google.com/mail/?view=cm&fs=1&su=Hi"])
+              && !Agent.safeEarly(name: "type", input: ["text": "hi"]) && !Agent.safeEarly(name: "left_click", input: [:]) && !Agent.safeEarly(name: "key", input: ["text": "cmd+w"]),
+              "half a sentence: only opening and looking")
+        do {
+            let g = makeAgent()
+            g.exec.appIndex = ["calculator": URL(fileURLWithPath: "/System/Applications/Calculator.app"), "calendar": URL(fileURLWithPath: "/System/Applications/Calendar.app")]
+            check(g.earlyCandidate("open the calc", final: false) == nil && g.earlyCandidate("open the calendar", final: false) == nil
+                  && g.earlyCandidate("open the calendar and", final: false) == "calendar" && g.earlyCandidate("open the calculator", final: true) == "calculator",
+                  "early open waits for the complete app name")
+            check(!g.wantsEarlyKick("open the calculator and work out") && g.wantsEarlyKick("open my Gmail and write a"), "early start: not when the app did the clause itself")
+            // Half a sentence: a typing call is held and fails when the words changed; an opening call runs.
+            g.newUtterance(); g.update("type hello and", final: false); _ = g.pendingSpeech()
+            g.update("type hello and then delete it", final: true)
+            var failed = false
+            let held = await g.runTool(["type": "tool_use", "id": "h1", "name": "type", "toolset_name": "computer"], input: ["text": "hello"], badJSON: false, failed: &failed)
+            check(held["is_error"] as? Bool == true && failed, "typing planned on half a sentence is held when more words came")
+            _ = g.pendingSpeech(); failed = false
+            let ran = await g.runTool(["type": "tool_use", "id": "h2", "name": "type", "toolset_name": "computer"], input: ["text": "hello"], badJSON: false, failed: &failed)
+            check(ran["is_error"] == nil && !failed, "typing runs when the words are complete and unchanged")
+        }
+
         // 7. Speech labels
         let s = makeAgent()
         s.newUtterance(); s.update("open text", final: false)

@@ -11,6 +11,7 @@ struct Config {
     var glideMs = 40.0             // visible cursor glide before a click
     var maxShotWidth = 1728.0       // screenshot width sent to Claude (points)
     var keepSessionSeconds = 120.0  // a new hotkey press within this time steers the same task
+    var earlyKick = true            // start on the first clause ("open Gmail and ...") while the user still talks
     var startAfterPauseMs = 350.0   // start acting when words stop changing for this long
     var tapSilenceMs = 1400.0       // tap mode: stop listening after this much silence
     var fallbacks = true            // server-side refusal fallback
@@ -33,6 +34,7 @@ struct Config {
         if let v = d["maxShotWidth"] as? Double { c.maxShotWidth = v }
         if let v = d["keepSessionSeconds"] as? Double { c.keepSessionSeconds = v }
         if let v = d["startAfterPauseMs"] as? Double { c.startAfterPauseMs = v }
+        if let v = d["earlyKick"] as? Bool { c.earlyKick = v }
         if let v = d["tapSilenceMs"] as? Double { c.tapSilenceMs = v }
         if let v = d["fallbacks"] as? Bool { c.fallbacks = v }
         if let v = d["showUpdates"] as? Bool { c.showUpdates = v }

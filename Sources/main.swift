@@ -167,6 +167,7 @@ import Speech
     func heard(_ t: String, final: Bool) {
         if t != lastText { lastText = t; lastChange = Date() }
         agent.update(t, final: final)
+        if !final, agent.wantsEarlyKick(t) { agent.kick() }      // the first clause is complete: start while the user talks
         if !agent.running || final { hud.show(final ? "◆ Working" : "● Listening", t) }
         if final {
             listening = false; pauseTimer?.invalidate()
@@ -202,6 +203,7 @@ if args.count > 1 {
             // Test: act on typed words, as if spoken. --dry: real screenshots, no clicks. --max N: round limit.
             var cfg = Config.load()
             if args.contains("--dry") { cfg.dryRun = true }
+            if args.contains("--no-early") { cfg.earlyKick = false }
             if let i = args.firstIndex(of: "--model"), i + 1 < args.count { cfg.model = args[i + 1] }
             let hud = HUD()
             let ex = Executor(cfg: cfg)
@@ -220,14 +222,17 @@ if args.count > 1 {
             let step = UInt64(2_700_000_000 / max(1, words.count))
             for i in 1...max(1, words.count) {
                 hud.show("● Listening", words.prefix(i).joined(separator: " "))
-                if !args.contains("--no-partials") { ag.update(words.prefix(i).joined(separator: " "), final: false) }
+                if !args.contains("--no-partials") {
+                    let part = words.prefix(i).joined(separator: " ")
+                    ag.update(part, final: false)
+                    if ag.wantsEarlyKick(part) { ag.kick() }
+                }
                 for j in 0..<3 { hud.level(Float((i + j) % 4) / 3 * 0.9); try? await Task.sleep(nanoseconds: step / 3) }
             }
             try? await Task.sleep(nanoseconds: 300_000_000)
             ag.utteranceStart = Date()
             ag.update(args[2], final: true)
-            ag.running = true
-            await ag.runTask()
+            if ag.running { await ag.loop?.value } else { ag.running = true; await ag.runTask() }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         case "--magicdemo":
             // Visual check of the overlay only: no clicks, no keys, no API.

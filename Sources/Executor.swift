@@ -434,9 +434,14 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
                     Log.write(String(format: "open_url: Gmail message saved as a draft after %.2fs", Date().timeIntervalSince(t0)))
                     return "Opened in \(b.localizedName ?? "the browser"). The new message is filled in and Tayyar saved it as a draft with cmd+s. It is not sent."
                 }
+                Log.write("open_url: Gmail message not saved (the compose page did not show in time)")
+                return "Opened in \(b.localizedName ?? "the browser"). The new message is NOT saved as a draft yet. Look at the screen; when the filled message shows, press cmd+s to save it."
             }
         } else {
             await settle(cap: 5, frames: 4, minTime: 0.5)
+            if Executor.gmailCompose(url) {
+                return "Opened in the browser. The new message is NOT saved as a draft yet. Look at the screen; when the filled message shows, press cmd+s to save it."
+            }
         }
         Log.write(String(format: "open_url %@: loaded in %.2fs", url.host ?? "", Date().timeIntervalSince(t0)))
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "the browser"

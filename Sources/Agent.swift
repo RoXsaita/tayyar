@@ -7,7 +7,7 @@ You are Tayyar, a voice assistant that operates the user's Mac for them while th
 
 How the user's words reach you:
 - They come from live speech-to-text, while the user is still talking. A message can stop mid-sentence and can contain mishearings.
-- Start at once on the part that is already clear. More words arrive as "speech update" text next to your tool results; always follow the newest words, also when they change or cancel the task.
+- Start at once on the part that is already clear. While the label says "still talking", only open the app or the page the user named (open_app, open_url) or look at the screen; the app holds every other action until the words are complete. More words arrive as "speech update" text next to your tool results; always follow the newest words, also when they change or cancel the task.
 - If nothing is clear yet, end your turn without acting and wait for the update. Do not guess.
 
 How to act:
@@ -44,6 +44,8 @@ struct Round {
 }
 
 struct APIError: Error { let status: Int; let msg: String }
+/// An early round (planned on half a sentence) is dropped because the full words arrived before it did anything.
+struct EarlyRoundDropped: Error {}
 
 @MainActor final class Agent {
     var cfg: Config
@@ -142,6 +144,7 @@ struct APIError: Error { let status: Int; let msg: String }
         inkSent = 0
         sent = ""; sentFinal = false
         utteranceStart = Date(); firstActionLogged = false
+        listenStart = Date(); lastHeardChange = Date()
         exec.prepared = []
         earlyOpened = nil; earlyTask = nil
         prefetch()
@@ -177,6 +180,8 @@ struct APIError: Error { let status: Int; let msg: String }
     }
 
     func update(_ text: String, final: Bool) {
+        if text != heard { lastHeardChange = Date() }
+        if heard.isEmpty && !text.isEmpty { Log.write(String(format: "first words %.2fs after listen start", Date().timeIntervalSince(listenStart))) }
         heard = text; heardFinal = final
         if !text.isEmpty { exec.prepare(for: text); earlyOpen(text, final: final) }
         let w = waiters; waiters = [:]
@@ -185,15 +190,64 @@ struct APIError: Error { let status: Int; let msg: String }
 
     var earlyOpened: String? = nil
     var earlyTask: Task<Void, Never>? = nil
+    var lastHeardChange = Date()
+    var listenStart = Date()
+    var gateSpeech = true            // self-test turns this off where it tests tools directly
+
+    /// The words are final, or they stood still for the pause time: the sentence (or this part of it) is complete.
+    var speechSettled: Bool { heardFinal || Date().timeIntervalSince(lastHeardChange) * 1000 >= cfg.startAfterPauseMs }
+
+    func waitSettled(cap: Double) async {
+        let until = Date().addingTimeInterval(cap)
+        while !speechSettled && Date() < until && !Task.isCancelled { await waitForSpeech(timeout: 0.1) }
+    }
+
+    /// Tools that are safe on half a sentence: they open or look, they never type, click, send or delete.
+    /// A Gmail compose link is not in the list, because it saves a draft.
+    static func safeEarly(name: String, input: [String: Any]) -> Bool {
+        if ["open_app", "screenshot", "zoom", "wait", "point_out"].contains(name) { return true }
+        if name == "open_url", let u = (input["url"] as? String).flatMap({ URL(string: $0) }) { return !Executor.gmailCompose(u) }
+        return false
+    }
+
+    static let connectives: Set<String> = ["and", "then", "ثم", "وبعدين", "بعدين", "وبعدها"]
+
+    /// The words before the first "and" / "then" / comma, when at least two words stand before it and one word after it.
+    /// That first clause is complete, so the model can start on it while the user still talks.
+    static func firstClause(_ text: String) -> String? {
+        let words = text.split(separator: " ").map(String.init)
+        guard words.count >= 4 else { return nil }
+        for i in 2..<(words.count - 1) {
+            let w = words[i].lowercased().trimmingCharacters(in: .punctuationCharacters)
+            if connectives.contains(w) || words[i - 1].hasSuffix(",") { return words[..<i].joined(separator: " ") }
+        }
+        return nil
+    }
+
+    /// True when the model should start now, on the first clause, before the sentence ends.
+    /// Not when the app already did that clause itself ("open the calculator and ...").
+    func wantsEarlyKick(_ text: String) -> Bool {
+        guard cfg.earlyKick, !running, let clause = Agent.firstClause(text) else { return false }
+        if let (name, _) = exec.appNamed(in: clause), clause.split(separator: " ").count <= 5 {
+            _ = name; return false
+        }
+        return true
+    }
+
+    /// The app that "open X" names, once the name is complete: a word follows it, or the words are final.
+    func earlyCandidate(_ text: String, final: Bool) -> String? {
+        let stable = final ? text : text.split(separator: " ").dropLast().joined(separator: " ")
+        return exec.appNamed(in: stable)?.0
+    }
 
     /// "Open the calculator and ...": brings the named app to the front while the user still talks, so the first
     /// request shows the true screen and the model only has to act in the app. Only once per utterance, only when the
     /// name is complete (a word follows it, or the words are final), never with user ink on the screen.
     func earlyOpen(_ text: String, final: Bool) {
         guard earlyOpened == nil, !running, !exec.dryRun, !exec.fakeShots, exec.magic?.strokes.isEmpty ?? true else { return }
-        let stable = final ? text : text.split(separator: " ").dropLast().joined(separator: " ")
-        guard let (name, _) = exec.appNamed(in: stable) else { return }
+        guard let name = earlyCandidate(text, final: final) else { return }
         earlyOpened = name
+        Log.write(String(format: "early open %@ starts %.2fs after listen start", name, Date().timeIntervalSince(listenStart)))
         earlyTask = Task { @MainActor in
             let t0 = Date()
             _ = try? await self.exec.openApp(name)
@@ -303,6 +357,7 @@ struct APIError: Error { let status: Int; let msg: String }
             return
         }
         running = true
+        Log.write(String(format: "kick %.2fs after listen start: %d words, final=%@", Date().timeIntervalSince(listenStart), heard.split(separator: " ").count, heardFinal ? "yes" : "no"))
         loop = Task { @MainActor in await self.runTask() }
     }
 
@@ -344,7 +399,14 @@ struct APIError: Error { let status: Int; let msg: String }
             confirmedInTurn = false
             finishReply = nil
             let round: Round
-            do { round = try await stream() } catch {
+            do { round = try await stream() } catch is EarlyRoundDropped {
+                Log.write("early round dropped: the full words arrived first")
+                rounds -= 1
+                if let s = pendingSpeech(), var last = messages.last, last["role"] as? String == "user", var c = last["content"] as? [[String: Any]] {
+                    c.append(s); last["content"] = c; messages[messages.count - 1] = last
+                }
+                continue
+            } catch {
                 if Task.isCancelled || exec.stopped { return }
                 let m = (error as? APIError).map { "API \($0.status): \($0.msg)" } ?? (error as? ToolFail)?.msg ?? error.localizedDescription
                 Log.write("error: \(m)")
@@ -384,6 +446,8 @@ struct APIError: Error { let status: Int; let msg: String }
                     last["content"] = parts
                     c[c.count - 1] = last
                 }
+                // One early round at most: the next request waits until the words are complete or the user pauses.
+                if !speechSettled { await waitSettled(cap: 8) }
                 if let s = pendingSpeech() { c.append(s) }
                 if let i = pendingInk() { c.append(i) }
                 messages.append(["role": "user", "content": c])
@@ -391,7 +455,7 @@ struct APIError: Error { let status: Int; let msg: String }
                 if round.stop == "pause_turn" { continue }
                 if !heardFinal || heard != sent {
                     hud.show("● Listening", heard)
-                    if !heardFinal { await waitForSpeech(timeout: 8) }
+                    if !heardFinal { await waitSettled(cap: 8) }      // not on every new word: wait for the end or a pause
                     if let s = pendingSpeech() { messages.append(["role": "user", "content": [s]]); continue }
                 }
                 Log.write("reply: \(Agent.clean(round.text).prefix(120))")
@@ -558,6 +622,8 @@ struct APIError: Error { let status: Int; let msg: String }
             guard let ev = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
                   let type = ev["type"] as? String else { continue }
             if firstByte { firstByte = false; Log.write(String(format: "first event after %.2fs", Date().timeIntervalSince(t0))) }
+            // This round was planned on half a sentence and has done nothing yet, and the full words are here: plan again.
+            if !sentFinal, heardFinal, r.results.isEmpty, !Agent.sameWords(heard, sent) { throw EarlyRoundDropped() }
             let idx = ev["index"] as? Int ?? -1
             switch type {
             case "message_start":
@@ -649,9 +715,18 @@ struct APIError: Error { let status: Int; let msg: String }
             return res
         }
         if badJSON { fail("INVALID_JSON: the tool input was not valid JSON. Send the call again."); return res }
+        if gateSpeech, !Agent.safeEarly(name: name, input: input) {
+            // Half a sentence: only opening and looking may run. Anything else waits until the words are complete,
+            // and runs only if they are still the words this request was planned on.
+            if !speechSettled { Log.write("hold \(name): the user is still talking"); await waitSettled(cap: 8) }
+            if !Agent.sameWords(heard, sent) {
+                fail("Held, not done: the user said more words after your request. Read the speech update, then plan again with the full words.")
+                return res
+            }
+        }
         if !firstActionLogged {
             firstActionLogged = true
-            Log.write(String(format: "first action %@ after %.2fs from hotkey", name, Date().timeIntervalSince(utteranceStart)))
+            Log.write(String(format: "first action %@ after %.2fs from hotkey, %.2fs after listen start, final=%@", name, Date().timeIntervalSince(utteranceStart), Date().timeIntervalSince(listenStart), heardFinal ? "yes" : "no"))
         }
         if toolset == "computer" {
             if name == "key" || name == "hold_key", let t = input["text"] as? String, !confirmedInTurn,
