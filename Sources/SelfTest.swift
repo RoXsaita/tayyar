@@ -30,7 +30,7 @@ import Foundation
     static func stop(_ i: Int) -> [String: Any] { ["type": "content_block_stop", "index": i] }
 
     static func makeAgent(countdown: Double = 0) -> Agent {
-        var cfg = Config()
+        var cfg = Config(); cfg.model = "claude-opus-5-5"
         cfg.dryRun = true; cfg.glideMs = 0; cfg.countdownSeconds = countdown
         let ex = Executor(cfg: cfg); ex.fakeShots = true
         let a = Agent(cfg: cfg, exec: ex, hud: HUD(headless: true))
