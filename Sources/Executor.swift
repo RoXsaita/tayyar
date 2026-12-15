@@ -416,6 +416,25 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             }
             Log.write(String(format: "open_url: page title after %.2fs", Date().timeIntervalSince(t0)))
             await settle(cap: 3, frames: 6, minTime: 0.3)
+            if Executor.gmailCompose(url) {
+                // Gmail does not keep a message opened by a compose link. Save it as a draft here, so no extra round is needed.
+                let t1 = Date()
+                while Date().timeIntervalSince(t1) < 3, !(Executor.windowTitle(pid: b.processIdentifier) ?? "").hasPrefix("Compose Mail"), !stopped {
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                }
+                if (Executor.windowTitle(pid: b.processIdentifier) ?? "").hasPrefix("Compose Mail"), b.isActive, let save = parseCombo("cmd+s") {
+                    await settle(cap: 1.5, frames: 4, minTime: 0.2)
+                    await press(save)
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    if Executor.hasSheet(pid: b.processIdentifier), let esc = parseCombo("escape") {
+                        await press(esc)          // the browser took the key as "Save page as": close that panel
+                        Log.write("open_url: Gmail draft save went to the browser, closed the panel")
+                        return "Opened in \(b.localizedName ?? "the browser"). The new message is filled in but not saved as a draft yet. It is not sent."
+                    }
+                    Log.write(String(format: "open_url: Gmail message saved as a draft after %.2fs", Date().timeIntervalSince(t0)))
+                    return "Opened in \(b.localizedName ?? "the browser"). The new message is filled in and Tayyar saved it as a draft with cmd+s. It is not sent."
+                }
+            }
         } else {
             await settle(cap: 5, frames: 4, minTime: 0.5)
         }
@@ -450,6 +469,28 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         var t: CFTypeRef?
         guard AXUIElementCopyAttributeValue(win as! AXUIElement, kAXTitleAttribute as CFString, &t) == .success else { return nil }
         return t as? String
+    }
+
+    /// A Gmail link that opens a new message with fields filled in.
+    static func gmailCompose(_ url: URL) -> Bool {
+        guard url.host?.lowercased() == "mail.google.com", let q = url.query?.lowercased() else { return false }
+        return q.contains("view=cm") || (q.contains("fs=1") && (q.contains("su=") || q.contains("body=") || q.contains("to=")))
+    }
+
+    /// True when the app's focused window shows a sheet (for example a save panel).
+    static func hasSheet(pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var w: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &w) == .success, let win = w else { return false }
+        var role: CFTypeRef?
+        if AXUIElementCopyAttributeValue(win as! AXUIElement, kAXRoleAttribute as CFString, &role) == .success, (role as? String) == "AXSheet" { return true }
+        var kids: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(win as! AXUIElement, kAXChildrenAttribute as CFString, &kids) == .success, let list = kids as? [AXUIElement] else { return false }
+        return list.contains { k in
+            var r: CFTypeRef?
+            return AXUIElementCopyAttributeValue(k, kAXRoleAttribute as CFString, &r) == .success && (r as? String) == "AXSheet"
+        }
     }
 
     /// True while a browser tab still shows a placeholder title (the address, "Untitled", "New Tab", "Loading").

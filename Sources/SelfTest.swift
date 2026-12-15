@@ -213,6 +213,10 @@ import Foundation
               && Executor.loadingTitle("New Tab - Google Chrome", host: "x.com") && !Executor.loadingTitle("Compose Mail - me - Gmail - Google Chrome", host: "mail.google.com"),
               "browser tab title: placeholder or real page")
 
+        check(Executor.gmailCompose(URL(string: "https://mail.google.com/mail/?view=cm&fs=1&su=Hi&body=Hello")!) && Executor.gmailCompose(URL(string: "https://mail.google.com/mail/u/0/?fs=1&su=Hi&tf=cm")!)
+              && !Executor.gmailCompose(URL(string: "https://mail.google.com/mail/u/0/#inbox")!) && !Executor.gmailCompose(URL(string: "https://example.com/?view=cm")!),
+              "Gmail compose link is recognised")
+
         // 7. Speech labels
         let s = makeAgent()
         s.newUtterance(); s.update("open text", final: false)

@@ -103,7 +103,7 @@ struct APIError: Error { let status: Int; let msg: String }
             ],
             [
                 "name": "open_url",
-                "description": "Open a web address in the user's browser, in a new tab, and return when the page has loaded. Use it to go to a site, and for links that do a step directly: a new Gmail message with the fields filled (https://mail.google.com/mail/?view=cm&fs=1&to=ADDRESS&su=SUBJECT&body=BODY; it opens the message and does not send it, and Gmail does not keep it yet: in the next turn, when you see the filled message, press cmd+s to save it as a draft), a Google search (https://www.google.com/search?q=WORDS), a YouTube search (https://www.youtube.com/results?search_query=WORDS), a place on Google Maps (https://www.google.com/maps/search/PLACE). Percent-encode the values. http and https only.",
+                "description": "Open a web address in the user's browser, in a new tab, and return when the page has loaded. Use it to go to a site, and for links that do a step directly: a new Gmail message with the fields filled (https://mail.google.com/mail/?view=cm&fs=1&to=ADDRESS&su=SUBJECT&body=BODY; it opens the message, saves it as a draft and does not send it; the result says if the draft was saved), a Google search (https://www.google.com/search?q=WORDS), a YouTube search (https://www.youtube.com/results?search_query=WORDS), a place on Google Maps (https://www.google.com/maps/search/PLACE). Percent-encode the values. http and https only.",
                 "input_schema": [
                     "type": "object",
                     "properties": ["url": ["type": "string", "description": "The full address, starting with https://."]],
