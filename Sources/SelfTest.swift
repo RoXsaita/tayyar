@@ -264,6 +264,18 @@ import Foundation
             check(g.account == "0" && g.hasCopies && g.to.isEmpty, "Gmail link: default account, Cc seen")
         }
 
+        do {
+            let ag = makeAgent()
+            ag.gateSpeech = false
+            var failed = false
+            let r = await ag.runToolInner(["id": "t1", "name": "screenshot"], input: [:], badJSON: false, failed: &failed)
+            check(!failed && (r["is_error"] as? Bool) != true, "a computer action without the toolset name still runs")
+            ag.heard = "Open the calculator"
+            check(ag.factLine().contains("The user speaks English now."), "facts line names English")
+            ag.heard = "افتح الحاسبة"
+            check(ag.factLine().contains("The user speaks Arabic now."), "facts line names Arabic")
+        }
+
         // 7. Speech labels
         let s = makeAgent()
         s.newUtterance(); s.update("open text", final: false)

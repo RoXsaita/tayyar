@@ -14,7 +14,7 @@ How to act:
 - Start every turn that uses tools with one line of text, then the tool calls. If the calls of this turn complete the task and their result is predictable (an app opened, text typed, a shortcut pressed, a link opened), the line is "DONE: " plus your one-sentence reply to the user. This ends the task with no extra round, so use it whenever you can. If you must see the result first, the line is "NEXT: " plus two or three words, and the last call of the turn is screenshot or zoom.
   Examples: DONE: 12 times 37 is 444. [open_app Calculator, type "12*37="]   DONE: Notes is open. [open_app Notes]   NEXT: find the button. [open_url ..., screenshot]
 - Speed matters most. Use open_app to open or switch apps, and open_url for a web page or a link that does a step directly. Prefer these, keyboard shortcuts and typing (numbers, text) over clicking through menus or buttons.
-- For many key presses in a row, use one key call with the keys separated by spaces ("up left down right up").
+- For many key presses in a row, use one key call with the keys separated by spaces ("up left down right up"). For a set number of presses, send a short pattern and repeat: 40 moves in a game is text "left down right up" with repeat 10. Do not write out a long list of keys.
 - Do not press Return after a typed "=": in Calculator Return repeats the last operation.
 - Press Return after typing only when the app needs it to submit (Spotlight, an address bar, a search box).
 - Do not use wait. Screenshots and zooms already wait until the screen stops changing, and open_app and open_url wait for the app or the page.
@@ -76,6 +76,7 @@ struct EarlyRoundDropped: Error {}
     var countdownActive = false
     var countdownStopped = false
     var confirmedInTurn = false
+    var keepFront: String? = nil     // the app opened early, while the model may still type into it without a look
     var ranInRound = 0               // tools that really ran in this round (not held, not halted)
 
     // cost
@@ -166,7 +167,7 @@ struct EarlyRoundDropped: Error {}
         utteranceStart = Date(); firstActionLogged = false
         listenStart = Date(); lastHeardChange = Date()
         exec.prepared = []
-        earlyOpened = nil; earlyTask = nil
+        earlyOpened = nil; earlyTask = nil; keepFront = nil
         prefetch()
         prewarm()
     }
@@ -359,6 +360,22 @@ struct EarlyRoundDropped: Error {}
         return ["type": "text", "text": "[\(label)]: \(heard)"]
     }
 
+    static let computerActions: Set<String> = ["screenshot", "zoom", "left_click", "right_click", "middle_click", "double_click", "triple_click",
+        "mouse_move", "left_click_drag", "left_mouse_down", "left_mouse_up", "scroll", "type", "key", "hold_key", "wait", "cursor_position"]
+
+    /// The line of facts at the start of a task. It names the user's language (Haiku sometimes answered an English
+    /// request in Arabic) and says when the app itself already opened the named app.
+    func factLine() -> String {
+        let f = DateFormatter(); f.dateFormat = "EEE d MMM yyyy, HH:mm"
+        let arabic = heard.unicodeScalars.contains { $0.value >= 0x0600 && $0.value <= 0x06FF }
+        var front = "Front app: \(exec.frontName())."
+        if let e = earlyOpened, exec.frontMatches(speech: e) {
+            keepFront = e
+            front = "Front app: \(exec.frontName()). Tayyar opened it a moment ago for this request, and the keyboard goes to it: type at once, do not click in it first."
+        }
+        return "Time now: \(f.string(from: Date())). Screen: \(exec.shotW)x\(exec.shotH) pixels. The user speaks \(arabic ? "Arabic" : "English") now. \(front) The current screen is attached."
+    }
+
     /// An early round (planned on half a sentence) did nothing. Forget it and put the newest words in the place of the
     /// old ones, so the next request reads like a first request. The model then plans as well as with no early start.
     func askAgainWithFullWords(dropAssistant: Bool) -> Bool {
@@ -415,7 +432,7 @@ struct EarlyRoundDropped: Error {}
         var content: [[String: Any]] = []
         if fresh {
             let f = DateFormatter(); f.dateFormat = "EEE d MMM yyyy, HH:mm"
-            content.append(["type": "text", "text": "Time now: \(f.string(from: Date())). Screen: \(exec.shotW)x\(exec.shotH) pixels. Front app: \(exec.frontName()). The current screen is attached."])
+            content.append(["type": "text", "text": factLine()])
         }
         guard let speech = pendingSpeech() else { return }
         content.append(speech)
@@ -760,7 +777,8 @@ struct EarlyRoundDropped: Error {}
         let customNames: Set<String> = ["open_app", "open_url", "finish", "point_out", "confirm_risky_action"]
         let toolsetRaw = cb["toolset_name"] as? String
         // Haiku sometimes files a custom tool under the computer toolset; run it as the custom tool anyway.
-        let toolset = customNames.contains(name) ? nil : toolsetRaw
+        // Sonnet sometimes sends a computer action (key, screenshot) without the toolset name; run it as the action.
+        let toolset = customNames.contains(name) ? nil : (toolsetRaw ?? (Agent.computerActions.contains(name) ? "computer" : nil))
         var res: [String: Any] = ["type": "tool_result", "tool_use_id": id]
         if let t = toolsetRaw { res["toolset_name"] = t }
         func fail(_ m: String) { failed = true; res["is_error"] = true; res["content"] = m; Log.write("tool \(name) failed: \(m)") }
@@ -781,6 +799,18 @@ struct EarlyRoundDropped: Error {}
             }
         }
         ranInRound += 1
+        // The model was told that the app Tayyar opened has the keyboard. If another app took the focus since then
+        // (a dialog, a build tool), bring the named app back before any typing, so the keys do not go to the wrong app.
+        if let k = keepFront {
+            if name == "type" || name == "key" {
+                if !exec.frontMatches(speech: k) {
+                    Log.write("focus moved away from \(k) before \(name): bringing it back")
+                    _ = try? await exec.openApp(k)
+                }
+            } else if !["screenshot", "zoom", "wait", "point_out"].contains(name) {
+                keepFront = nil          // the model moves the focus itself now
+            }
+        }
         if !firstActionLogged {
             firstActionLogged = true
             Log.write(String(format: "first action %@ after %.2fs from hotkey, %.2fs after listen start, final=%@", name, Date().timeIntervalSince(utteranceStart), Date().timeIntervalSince(listenStart), heardFinal ? "yes" : "no"))

@@ -51,6 +51,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
 
     func run(_ name: String, _ input: [String: Any]) async throws -> ToolOut {
         if stopped { throw ToolFail("Stopped by the user.") }
+        if !["key", "type", "screenshot", "zoom", "wait"].contains(name) { calcHasResult = false }
         let mods = try modFlags(input["text"] as? String, allowed: ["left_click", "right_click", "middle_click", "double_click", "triple_click", "scroll", "left_click_drag"].contains(name))
         switch name {
         case "screenshot":
@@ -115,7 +116,9 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             return .text("OK")
         case "type":
             guard var t = input["text"] as? String, !t.isEmpty else { throw ToolFail("type needs text. Send the full text to type.") }
-            if !dryRun { t = Executor.calcFix(t, frontBundle: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) }
+            let fb = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            if !dryRun { t = Executor.calcFix(t, frontBundle: fb) }
+            calcHasResult = fb == "com.apple.calculator" && t.hasSuffix("=")
             note("Typing “\(t.prefix(40))”")
             magic?.say("⌨︎  " + String(t.prefix(60)))
             await typeText(t)
@@ -125,6 +128,13 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
                 throw ToolFail("Unknown key or combo: \(input["text"] ?? ""). Use names like cmd+t, return, tab, escape, up; several keys go in one text, separated by spaces.")
             }
             let n = Int(max(1, min(100, num(input["repeat"] ?? 1) ?? 1)))
+            // In Calculator, Return or = after a typed sum that ended in "=" repeats the last operation and spoils the result.
+            if calcHasResult, combos.count == 1, combos[0].flags.isEmpty, combos[0].char == "=" || combos[0].code.map({ [36, 76, 24].contains(Int($0)) }) == true,
+               NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.calculator" {
+                Log.write("key \(t): not pressed, the Calculator sum already has its result")
+                return .text("Not pressed: the typed sum ended in = and Calculator already shows the result.")
+            }
+            calcHasResult = false
             note("Key \(t.prefix(40))")
             magic?.say(combos.count > 1 ? combos.prefix(8).map { prettyKeys($0.label) }.joined(separator: " ") + (combos.count > 8 ? " …" : "") : prettyKeys(t) + (n > 1 ? "  ×\(n)" : ""))
             for _ in 0..<n {
@@ -379,7 +389,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
         try p.run()
         while p.isRunning { try? await Task.sleep(nanoseconds: 20_000_000) }
-        if p.terminationStatus != 0 { throw ToolFail("No app named \(n). Try Spotlight instead.") }
+        if p.terminationStatus != 0 { throw ToolFail("No app named \(n) is on this Mac. If it is a website or a web game, use open_url, or switch to the browser tab that shows it. Do not search the App Store and do not install anything.") }
         let t1 = Date()
         while Date().timeIntervalSince(t1) < 4 {
             if let f = NSWorkspace.shared.frontmostApplication,
@@ -693,6 +703,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
 
     var filterCache: (SCContentFilter, Date)?
     var lastInputAt = Date.distantPast
+    var calcHasResult = false        // the last thing typed into Calculator was a sum that ended in "="
 
     func currentFilter() async throws -> SCContentFilter {
         if let (f, t) = filterCache, Date().timeIntervalSince(t) < 60 { return f }
