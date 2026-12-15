@@ -101,8 +101,10 @@ import Speech
         }
     }
 
+    /// Right Option was used with another key, so it was not a talk press. Always end the listening.
     func cancelChord() {
-        guard listening, lastText.isEmpty, !agent.running else { return }
+        guard listening else { return }
+        if agent.running { stopListening(); return }
         listener.cancel(); listening = false; pauseTimer?.invalidate()
         Log.write("listen cancel: chord")
         hud.hide()

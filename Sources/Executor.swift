@@ -334,23 +334,34 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
     }
 
     /// Long text goes through the clipboard (fast, safe for Arabic). The old clipboard comes back after.
+    var pendingRestore: (items: [[(NSPasteboard.PasteboardType, Data)]], task: Task<Void, Never>)?
+
     func paste(_ t: String) async {
         let pb = NSPasteboard.general
-        let saved: [[(NSPasteboard.PasteboardType, Data)]] = (pb.pasteboardItems ?? []).map { item in
-            item.types.compactMap { ty in item.data(forType: ty).map { (ty, $0) } }
+        // If an earlier restore is still pending, keep its saved items (the user's real clipboard).
+        let saved: [[(NSPasteboard.PasteboardType, Data)]]
+        if let p = pendingRestore { p.task.cancel(); saved = p.items; pendingRestore = nil } else {
+            saved = (pb.pasteboardItems ?? []).map { item in
+                item.types.compactMap { ty in item.data(forType: ty).map { (ty, $0) } }
+            }
         }
         if !dryRun { pb.clearContents(); pb.setString(t, forType: .string) }
+        let ours = pb.changeCount
         await press(KeyCombo(flags: .maskCommand, modCodes: [55], code: 9, label: "cmd+v"))
         if dryRun { return }
-        // Restore the old clipboard later, without blocking the next action.
-        Task { @MainActor in
+        // Restore later, without blocking the next action. Skip it if someone else changed the clipboard meanwhile.
+        let task = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            self?.pendingRestore = nil
+            guard pb.changeCount == ours else { return }
             pb.clearContents()
             let items: [NSPasteboardItem] = saved.map { pairs in
                 let it = NSPasteboardItem(); for (ty, d) in pairs { it.setData(d, forType: ty) }; return it
             }
             if !items.isEmpty { pb.writeObjects(items) }
         }
+        pendingRestore = (saved, task)
     }
 
     /// After a stop: release the mouse button and every modifier.
