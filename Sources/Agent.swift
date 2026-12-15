@@ -540,9 +540,12 @@ struct APIError: Error { let status: Int; let msg: String }
     func runTool(_ cb: [String: Any], input: [String: Any], badJSON: Bool, failed: inout Bool) async -> [String: Any] {
         let id = cb["id"] as? String ?? ""
         let name = cb["name"] as? String ?? ""
-        let toolset = cb["toolset_name"] as? String
+        let customNames: Set<String> = ["open_app", "finish", "point_out", "confirm_risky_action"]
+        let toolsetRaw = cb["toolset_name"] as? String
+        // Haiku sometimes files a custom tool under the computer toolset; run it as the custom tool anyway.
+        let toolset = customNames.contains(name) ? nil : toolsetRaw
         var res: [String: Any] = ["type": "tool_result", "tool_use_id": id]
-        if let t = toolset { res["toolset_name"] = t }
+        if let t = toolsetRaw { res["toolset_name"] = t }
         func fail(_ m: String) { failed = true; res["is_error"] = true; res["content"] = m; Log.write("tool \(name) failed: \(m)") }
 
         if failed {
