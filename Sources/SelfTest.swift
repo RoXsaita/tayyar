@@ -44,6 +44,11 @@ import Foundation
         // 1. Key combos
         check(parseCombo("cmd+t")?.code == 17 && parseCombo("cmd+t")?.flags == .maskCommand, "parse cmd+t")
         check(parseCombo("Return")?.code == 36, "parse Return")
+        check(usKey(for: "*").map { $0 == 28 && $1 } == true, "type * = shift+8")
+        check(usKey(for: "A").map { $0 == 0 && $1 } == true, "type A = shift+a")
+        check(usKey(for: "1").map { $0 == 18 && !$1 } == true, "type 1 = key 18")
+        check(usKey(for: "=").map { $0 == 24 && !$1 } == true, "type = = key 24")
+        check(usKey(for: "ش") == nil, "Arabic letter has no US key")
         check(parseCombo("ctrl+shift+Tab")?.flags == [.maskControl, .maskShift], "parse ctrl+shift+Tab")
         check(parseCombo("super+space")?.flags == .maskCommand, "super means cmd")
         check(parseCombo("T")?.flags == .maskShift, "upper-case letter adds shift")

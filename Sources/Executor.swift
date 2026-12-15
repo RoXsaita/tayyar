@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import ScreenCaptureKit
+import Carbon
 
 /// Marks every event this app posts, so the Esc watcher can ignore them.
 let MAGIC: Int64 = 0x5441_5959
@@ -127,7 +128,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             await press(combo, hold: d)
             return .text("OK")
         case "wait":
-            let d = max(0, min(300, num(input["duration"] ?? 1) ?? 1))
+            let d = max(0, min(1.0, num(input["duration"] ?? 1) ?? 1))   // capped: long waits were the biggest time sink
             note("Waiting \(d)s")
             try await sleep(d)
             return .text("OK")
@@ -258,25 +259,63 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         }
     }
 
+    /// Opens or switches to an app by name and returns when it is frontmost (at most 4 s).
+    func openApp(_ name: String) async throws -> String {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty, !n.contains("/") else { throw ToolFail("Give the app name only, e.g. Calculator.") }
+        note("Opening \(n)")
+        if dryRun { trace.append("open \(n)"); return "\(n) is frontmost (dry run)." }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-a", n]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        try p.run()
+        while p.isRunning { try? await Task.sleep(nanoseconds: 20_000_000) }
+        if p.terminationStatus != 0 { throw ToolFail("No app named \(n). Try Spotlight instead.") }
+        let key = n.lowercased().replacingOccurrences(of: ".app", with: "")
+        let t0 = Date()
+        while Date().timeIntervalSince(t0) < 4 {
+            if let f = NSWorkspace.shared.frontmostApplication,
+               (f.localizedName?.lowercased() ?? "").contains(key) || (f.bundleURL?.lastPathComponent.lowercased() ?? "").contains(key) {
+                try? await Task.sleep(nanoseconds: 250_000_000)   // let the window draw
+                return "\(f.localizedName ?? n) is open and frontmost."
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return "\(n) was launched but is not frontmost yet. Take a screenshot to check."
+    }
+
+    /// True when the active keyboard layout is US or ABC, so US key codes give the right characters.
+    func usLayout() -> Bool {
+        guard let src = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let p = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else { return false }
+        let id = Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String
+        return ["com.apple.keylayout.US", "com.apple.keylayout.ABC", "com.apple.keylayout.USExtended",
+                "com.apple.keylayout.British", "com.apple.keylayout.British-PC"].contains(id)
+    }
+
+    /// Types text one character per key event. On a US/ABC layout, ASCII characters use their real key code
+    /// (apps such as Calculator read key codes). The Unicode string is always set too, so other apps get the right character.
     func typeText(_ t: String) async {
         if dryRun { trace.append("type \(t)") }
         if t.count > 80 { await paste(t); return }
-        let lines = t.components(separatedBy: "\n")
-        for (i, line) in lines.enumerated() {
-            var chunk = ""
-            for ch in line {
-                if ch == "\t" {
-                    if !chunk.isEmpty { unicode(chunk); chunk = "" }
-                    await press(KeyCombo(code: 48, label: "tab")); continue
+        let us = dryRun ? true : usLayout()
+        for ch in t {
+            if ch == "\n" || ch == "\r\n" { await press(KeyCombo(code: 36, label: "return")); continue }
+            if ch == "\t" { await press(KeyCombo(code: 48, label: "tab")); continue }
+            let s = String(ch)
+            if us, let (code, shift) = usKey(for: ch) {
+                let f: CGEventFlags = shift ? .maskShift : []
+                for d in [true, false] {
+                    let e = keyEvent(code, down: d, flags: f)
+                    let u = Array(s.utf16)
+                    u.withUnsafeBufferPointer { e?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: $0.baseAddress) }
+                    post(e)
                 }
-                chunk.append(ch)
-                if chunk.utf16.count >= 12 {
-                    unicode(chunk); chunk = ""
-                    if !dryRun { try? await Task.sleep(nanoseconds: 6_000_000) }
-                }
+            } else {
+                unicode(s)
             }
-            if !chunk.isEmpty { unicode(chunk) }
-            if i < lines.count - 1 { await press(KeyCombo(code: 36, label: "return")) }
+            if !dryRun { try? await Task.sleep(nanoseconds: 3_000_000) }
         }
     }
 

@@ -18,6 +18,24 @@ let keyCodes: [String: CGKeyCode] = [
     "minus": 27, "equal": 24, "comma": 43, "period": 47, "slash": 44, "semicolon": 41, "grave": 50,
 ]
 
+/// Shifted US characters -> the unshifted key.
+let shiftedUS: [Character: Character] = [
+    "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
+    "_": "-", "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", "\"": "'", "<": ",", ">": ".", "?": "/", "~": "`",
+]
+
+/// The US key code for one ASCII character, and whether it needs shift. Nil for other characters.
+func usKey(for ch: Character) -> (CGKeyCode, Bool)? {
+    if ch == " " { return (49, false) }
+    let s = String(ch)
+    if let base = shiftedUS[ch], let c = keyCodes[String(base)] { return (c, true) }
+    if s.count == 1, let a = s.unicodeScalars.first, a.isASCII {
+        let low = s.lowercased()
+        if let c = keyCodes[low], low.count == 1 { return (c, low != s) }
+    }
+    return nil
+}
+
 /// Modifier name -> (flag, key code of the left-hand key).
 let modifierKeys: [String: (CGEventFlags, CGKeyCode)] = [
     "cmd": (.maskCommand, 55), "command": (.maskCommand, 55), "super": (.maskCommand, 55),

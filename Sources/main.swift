@@ -57,7 +57,7 @@ import Speech
             if self.esc.tap == nil && !self.esc.start() { return (false, "The Esc stop key cannot start. Allow Accessibility or Input Monitoring for Tayyar.") }
             return (true, "")
         }
-        Log.write("launch model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) onDevice=\(listener.onDevice) hotkey=\(hk) escTap=\(tapOK) auth=\(agent.auth.kind) shot=\(exec.shotW)x\(exec.shotH)")
+        Log.write("launch model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) onDevice=\(listener.onDevice) hotkey=\(hk) escTap=\(tapOK) auth=\(agent.auth.kind) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) shot=\(exec.shotW)x\(exec.shotH)")
         hud.show("✈︎ Tayyar is ready", !agent.hasCredential ? "Not signed in to the Claude API yet" : "Hold or tap the right ⌥ key and talk", hideAfter: 3)
     }
 
@@ -177,6 +177,25 @@ if args.count > 1 {
     Task { @MainActor in
         switch args[1] {
         case "--selftest": exit(await SelfTest.run() ? 0 : 1)
+        case "--run":
+            // Test: act on typed words, as if spoken. --dry: real screenshots, no clicks. --max N: round limit.
+            var cfg = Config.load()
+            if args.contains("--dry") { cfg.dryRun = true }
+            if let i = args.firstIndex(of: "--model"), i + 1 < args.count { cfg.model = args[i + 1] }
+            let hud = HUD()
+            let ex = Executor(cfg: cfg)
+            let ag = Agent(cfg: cfg, exec: ex, hud: hud)
+            if let i = args.firstIndex(of: "--max"), i + 1 < args.count, let n = Int(args[i + 1]) { ag.maxRounds = n }
+            ex.onAction = { s in hud.show("◆ \(s)", args[2]) }
+            let esc = EscWatch(); _ = esc.start()
+            var last = Date.distantPast
+            esc.onEsc = { if ag.countdownActive { ag.countdownStopped = true } else if Date().timeIntervalSince(last) < 0.7 { ag.stopAll() } else { last = Date() } }
+            ag.newUtterance()
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            ag.update(args[2], final: true)
+            ag.running = true
+            await ag.runTask()
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
         case "--locales":
             for id in ["en-US", "en-GB", "ar-SA", "ar-AE", "ar-JO", "ar"] {
                 let r = SFSpeechRecognizer(locale: Locale(identifier: id))

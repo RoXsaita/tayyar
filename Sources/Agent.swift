@@ -11,7 +11,8 @@ How the user's words reach you:
 - If nothing is clear yet, end your turn without acting and wait for the update. Do not guess.
 
 How to act:
-- Speed matters most. Prefer keyboard shortcuts, Spotlight (cmd+space, type the app name, return) and typing URLs over clicking through menus.
+- Speed matters most. Use open_app to open or switch apps. Prefer keyboard shortcuts and typing (URLs, numbers, text) over clicking through menus or buttons.
+- Do not use wait unless a web page is still loading; waits are capped at 1 second. Prefer zoom on the area you need over a full screenshot to check a result.
 - This is macOS. Shortcuts use cmd (key text like "cmd+t", "cmd+l", "return").
 - When you can predict the result, do several actions in one turn, and end the group with a screenshot to check it.
 - Coordinates are pixels in the latest full screenshot.
@@ -69,13 +70,25 @@ struct APIError: Error { let status: Int; let msg: String }
 
     init(cfg: Config, exec: Executor, hud: HUD) {
         self.cfg = cfg; self.exec = exec; self.hud = hud
-        useFallbacks = cfg.fallbacks; useUpdates = cfg.showUpdates
+        useFallbacks = cfg.fallbacks && !cfg.model.contains("haiku")   // Haiku has no server-side fallback
+        useUpdates = cfg.showUpdates && !cfg.model.contains("haiku")
         hasCredential = auth.kind != "none"
     }
 
     var tools: [[String: Any]] {
         [
             ["type": "computer_toolset_20260801"],
+            [
+                "name": "open_app",
+                "description": "Open a Mac app, or bring it to the front, by its name (e.g. 'Calculator', 'Google Chrome', 'Notes'). Returns when the app is frontmost. Faster than Spotlight. You can type into the app right after it in the same turn.",
+                "input_schema": [
+                    "type": "object",
+                    "properties": ["name": ["type": "string", "description": "The app name as in the Applications folder."]],
+                    "required": ["name"],
+                    "additionalProperties": false,
+                ],
+                "strict": true,
+            ],
             [
                 "name": "confirm_risky_action",
                 "description": "Call this right before an action that sends, posts, deletes, buys, pays or cannot be undone. It shows the user a short countdown so they can stop it. It returns when the countdown ends. If it says the user stopped it, do not do the action.",
@@ -202,7 +215,10 @@ struct APIError: Error { let status: Int; let msg: String }
         messages.append(["role": "user", "content": content])
         Log.write("task start fresh=\(fresh) speech=\(sent.count) chars final=\(sentFinal)")
 
+        var rounds = 0
         while !Task.isCancelled {
+            rounds += 1
+            if rounds > maxRounds { hud.show("■ Stopped", "Too many steps.", hideAfter: 4); Log.write("stop: max rounds"); messages = []; return }
             confirmedInTurn = false
             let round: Round
             do { round = try await stream() } catch {
@@ -315,6 +331,7 @@ struct APIError: Error { let status: Int; let msg: String }
     }
 
     var retryAuth = false
+    var maxRounds = 40
 
     func stream() async throws -> Round {
         for attempt in 0..<3 {
@@ -481,6 +498,12 @@ struct APIError: Error { let status: Int; let msg: String }
                 let out = try await exec.run(name, input)
                 res["content"] = out.content
             } catch let e as ToolFail { fail("Error: \(e.msg)") } catch { fail("Error: \(error.localizedDescription)") }
+            return res
+        }
+        if name == "open_app" && toolset == nil {
+            guard let n = input["name"] as? String else { fail("INVALID_INPUT: name must be a string."); return res }
+            do { res["content"] = try await exec.openApp(n) }
+            catch let e as ToolFail { fail("Error: \(e.msg)") } catch { fail("Error: \(error.localizedDescription)") }
             return res
         }
         if name == "confirm_risky_action" && toolset == nil {

@@ -10,7 +10,7 @@ struct Config {
     var glideMs = 120.0             // visible cursor glide before a click
     var maxShotWidth = 1728.0       // screenshot width sent to Claude (points)
     var keepSessionSeconds = 120.0  // a new hotkey press within this time steers the same task
-    var startAfterPauseMs = 600.0   // start acting when words stop changing for this long
+    var startAfterPauseMs = 350.0   // start acting when words stop changing for this long
     var tapSilenceMs = 1400.0       // tap mode: stop listening after this much silence
     var fallbacks = true            // server-side refusal fallback
     var showUpdates = true          // progress notes in the overlay
