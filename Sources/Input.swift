@@ -21,6 +21,8 @@ final class Listener {
 
     func start() throws {
         cancel()
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { throw ToolFail("Allow the microphone for Tayyar in System Settings, Privacy.") }
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else { throw ToolFail("Allow Speech Recognition for Tayyar in System Settings, Privacy.") }
         guard let rec = recognizer, rec.isAvailable else { throw ToolFail("Speech recognition is not available for this language.") }
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
@@ -29,6 +31,7 @@ final class Listener {
         request = req; lastText = ""; finished = false
         let input = engine.inputNode
         let fmt = input.outputFormat(forBus: 0)
+        guard fmt.sampleRate > 0, fmt.channelCount > 0 else { throw ToolFail("No microphone input found.") }
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.request?.append(buf) }
         engine.prepare()
@@ -89,13 +92,14 @@ final class Listener {
     }
 }
 
-/// Global hotkey with press and release (Carbon). Default: Control + Option + Space.
+/// Global hotkey with press and release (Carbon). Backup trigger: Control + Option + Command + Space.
+/// (Control + Option + Space is the system "next input source" key on this Mac.)
 final class HotKey {
     var onDown: (() -> Void)?
     var onUp: (() -> Void)?
     var ref: EventHotKeyRef?
 
-    func register(keyCode: UInt32 = UInt32(kVK_Space), mods: UInt32 = UInt32(controlKey | optionKey)) -> Bool {
+    func register(keyCode: UInt32 = UInt32(kVK_Space), mods: UInt32 = UInt32(controlKey | optionKey | cmdKey)) -> Bool {
         var spec = [
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
@@ -112,16 +116,19 @@ final class HotKey {
     }
 }
 
-/// Watches the real keyboard for Esc. Ignores keys this app posts.
+/// Watches the real keyboard (listen only): Esc, the right Option key, and any other key press.
+/// Ignores keys this app posts.
 final class EscWatch {
     var onEsc: (() -> Void)?
+    var onRightOption: ((Bool) -> Void)?   // true = pressed
+    var onOtherKey: (() -> Void)?
     var tap: CFMachPort?
+    var rightOptionDown = false
 
     func start() -> Bool {
-        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+        if tap != nil { return true }
+        let mask = CGEventMask((1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.flagsChanged.rawValue))
         let me = Unmanaged.passUnretained(self).toOpaque()
-        let pid = Int64(ProcessInfo.processInfo.processIdentifier)
-        _ = pid
         tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
                                 eventsOfInterest: mask, callback: { _, type, event, ud in
             guard let ud else { return Unmanaged.passUnretained(event) }
@@ -132,10 +139,19 @@ final class EscWatch {
             }
             let mine = event.getIntegerValueField(.eventSourceUserData) == MAGIC
                 || event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(ProcessInfo.processInfo.processIdentifier)
-            if type == .keyDown, !mine,
-               event.getIntegerValueField(.keyboardEventKeycode) == 53,
-               event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-                DispatchQueue.main.async { w.onEsc?() }
+            if mine { return Unmanaged.passUnretained(event) }
+            let code = event.getIntegerValueField(.keyboardEventKeycode)
+            if type == .flagsChanged && code == 61 {
+                let down = event.flags.contains(.maskAlternate)
+                if down != w.rightOptionDown {
+                    w.rightOptionDown = down
+                    DispatchQueue.main.async { w.onRightOption?(down) }
+                }
+            } else if type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                if code == 53 { DispatchQueue.main.async { w.onEsc?() } }
+                else { DispatchQueue.main.async { w.onOtherKey?() } }
+            } else if type == .flagsChanged {
+                DispatchQueue.main.async { w.onOtherKey?() }
             }
             return Unmanaged.passUnretained(event)
         }, userInfo: me)

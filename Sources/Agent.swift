@@ -85,7 +85,6 @@ struct APIError: Error { let status: Int; let msg: String }
                     "additionalProperties": false,
                 ],
                 "strict": true,
-                "eager_input_streaming": true,
             ],
         ]
     }
@@ -162,8 +161,17 @@ struct APIError: Error { let status: Int; let msg: String }
     }
 
     /// Start acting on what was heard so far.
+    /// Set by the app: true only when the Esc watcher runs and Accessibility is granted.
+    var canAct: () -> (Bool, String) = { (true, "") }
+
     func kick() {
         guard !running, !heard.isEmpty else { return }
+        let (ok, why) = canAct()
+        if !ok && !exec.dryRun {
+            hud.show("✕ Not allowed yet", why, hideAfter: 6)
+            Log.write("kick refused: \(why)")
+            return
+        }
         guard apiKey != nil else {
             hud.show("✕ No API key", "Add ANTHROPIC_API_KEY to ~/.config/capcutctl/secrets.env")
             Log.write("kick refused: no API key")
@@ -247,11 +255,19 @@ struct APIError: Error { let status: Int; let msg: String }
 
     // MARK: confirm
 
-    func confirm(_ action: String) async -> Bool {
+    enum Verdict { case go, stopped, newWords }
+
+    func confirm(_ action: String) async -> Verdict {
         if !heardFinal {
             hud.show("● Waiting for you to finish", action)
             let until = Date().addingTimeInterval(15)
             while !heardFinal && Date() < until && !Task.isCancelled { await waitForSpeech(timeout: 1) }
+        }
+        // Words Claude has not seen yet ("no, don't send") win over the request.
+        if heard != sent || heardFinal != sentFinal {
+            Log.write("confirm refused: new words since the request")
+            hud.show("■ Waiting", "You said more. Checking again.")
+            return .newWords
         }
         countdownActive = true; countdownStopped = false
         defer { countdownActive = false }
@@ -268,7 +284,7 @@ struct APIError: Error { let status: Int; let msg: String }
         let ok = !countdownStopped && !Task.isCancelled && !exec.stopped
         Log.write("countdown result: \(ok ? "go" : "stopped")")
         if !ok { hud.show("■ Not done", action) }
-        return ok
+        return ok ? .go : .stopped
     }
 
     // MARK: API
@@ -446,8 +462,12 @@ struct APIError: Error { let status: Int; let msg: String }
             Log.write(String(format: "first action %@ after %.2fs from hotkey", name, Date().timeIntervalSince(utteranceStart)))
         }
         if toolset == "computer" {
-            if name == "key", let t = input["text"] as? String, let c = parseCombo(t), isRiskyCombo(c), !confirmedInTurn {
-                if !(await confirm("Shortcut \(t)")) { fail("The user stopped this shortcut. Do not do it."); return res }
+            if name == "key" || name == "hold_key", let t = input["text"] as? String, let c = parseCombo(t), isRiskyCombo(c), !confirmedInTurn {
+                switch await confirm("Shortcut \(t)") {
+                case .go: confirmedInTurn = true
+                case .stopped: fail("The user stopped this shortcut. Do not do it."); return res
+                case .newWords: fail("Not done: the user said more after your request. Read the speech update, then decide again."); return res
+                }
             }
             do {
                 let out = try await exec.run(name, input)
@@ -459,11 +479,14 @@ struct APIError: Error { let status: Int; let msg: String }
             guard let action = input["action"] as? String, !action.trimmingCharacters(in: .whitespaces).isEmpty else {
                 fail("INVALID_INPUT: action must be a non-empty string."); return res
             }
-            if await confirm(action) {
+            switch await confirm(action) {
+            case .go:
                 confirmedInTurn = true
                 res["content"] = "The countdown ended and the user did not stop it. Do the action now."
-            } else {
+            case .stopped:
                 fail("The user stopped this action. Do not do it. Say so in one short sentence.")
+            case .newWords:
+                fail("Not done: the user said more after your request. Read the speech update, then decide again.")
             }
             return res
         }

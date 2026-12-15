@@ -127,6 +127,29 @@ import Foundation
             check(!b.exec.trace.contains("key cmd+delete"), "cmd+delete never sent")
         } catch { check(false, "countdown test threw \(error)") }
 
+        // 4b. New words after the request block the risky action
+        let n = makeAgent()
+        n.heard = "send it no wait"; n.heardFinal = true; n.sent = "send it"; n.sentFinal = true
+        let ev5: [[String: Any]] = [
+            toolStart(0, "n1", "confirm_risky_action", computer: false), json(0, "{\"action\":\"Send\"}"), stop(0),
+            toolStart(1, "n2", "key"), json(1, "{\"text\":\"cmd+return\"}"), stop(1),
+            ["type": "message_delta", "delta": ["stop_reason": "tool_use"]],
+        ]
+        if let r = try? await n.consume(stream(ev5), t0: Date()) {
+            check(r.results[0]["is_error"] as? Bool == true && "\(r.results[0]["content"]!)".contains("said more"), "new words after the request stop the confirm")
+            check(r.results[1]["content"] as? String == HALT && !n.exec.trace.contains("key cmd+return"), "send not run after new words")
+            check(n.pendingSpeech() != nil, "the new words go out with the results")
+        } else { check(false, "new-words test") }
+
+        // 4c. hold_key with a risky combo also gets the countdown (stopped here)
+        let h = makeAgent(countdown: 1)
+        Task { @MainActor in try? await Task.sleep(nanoseconds: 200_000_000); h.countdownStopped = true }
+        let ev6: [[String: Any]] = [toolStart(0, "h1", "hold_key"), json(0, "{\"text\":\"cmd+return\",\"duration\":0.1}"), stop(0),
+                                    ["type": "message_delta", "delta": ["stop_reason": "tool_use"]]]
+        if let r = try? await h.consume(stream(ev6), t0: Date()) {
+            check(r.results[0]["is_error"] as? Bool == true && !h.exec.trace.contains("key cmd+return"), "risky hold_key needs the countdown too")
+        } else { check(false, "hold_key test") }
+
         // 5. Risky shortcut without confirm gets the countdown (passes at 0 s)
         let c = makeAgent()
         let ev3: [[String: Any]] = [toolStart(0, "k1", "key"), json(0, "{\"text\":\"cmd+return\"}"), stop(0),

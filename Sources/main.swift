@@ -31,7 +31,8 @@ import Speech
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "Tayyar")
         let menu = NSMenu()
-        menu.addItem(withTitle: "Tayyar: hold or tap ⌃⌥Space to talk", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "Tayyar: hold or tap the right ⌥ key to talk", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "Backup: ⌃⌥⌘Space", action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "Esc Esc stops it", action: nil, keyEquivalent: "")
         menu.addItem(.separator())
         let dry = menu.addItem(withTitle: "Dry run (no clicks)", action: #selector(toggleDry(_:)), keyEquivalent: "")
@@ -48,8 +49,16 @@ import Speech
         askPermissions()
         let tapOK = esc.start()
         esc.onEsc = { [weak self] in self?.escPressed() }
+        esc.onRightOption = { [weak self] down in self?.rightOption(down) }
+        esc.onOtherKey = { [weak self] in self?.chord = true }
+        agent.canAct = { [weak self] in
+            guard let self else { return (false, "") }
+            if !AXIsProcessTrusted() { return (false, "Allow Accessibility for Tayyar in System Settings, Privacy.") }
+            if self.esc.tap == nil && !self.esc.start() { return (false, "The Esc stop key cannot start. Allow Accessibility or Input Monitoring for Tayyar.") }
+            return (true, "")
+        }
         Log.write("launch model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) onDevice=\(listener.onDevice) hotkey=\(hk) escTap=\(tapOK) key=\(agent.apiKey != nil) shot=\(exec.shotW)x\(exec.shotH)")
-        hud.show("✈︎ Tayyar is ready", agent.apiKey == nil ? "No API key yet" : "Hold or tap ⌃⌥Space and talk", hideAfter: 3)
+        hud.show("✈︎ Tayyar is ready", agent.apiKey == nil ? "No API key yet" : "Hold or tap the right ⌥ key and talk", hideAfter: 3)
     }
 
     func askPermissions() {
@@ -69,7 +78,30 @@ import Speech
 
     // MARK: talk
 
+    // Right Option: hold to talk, or tap to start and stop on silence. Ignored when used with another key.
+    var chord = false
+    var roptAt = Date()
+    var roptHolding = false
+
+    func rightOption(_ down: Bool) {
+        if down {
+            chord = false; roptAt = Date(); roptHolding = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self, self.esc.rightOptionDown, !self.chord, !self.listening else { return }
+                self.roptHolding = true
+                self.pressAt = Date(); self.tapMode = false
+                self.startListening()
+            }
+        } else {
+            if roptHolding { roptHolding = false; stopListening(); return }
+            guard !chord, Date().timeIntervalSince(roptAt) < 0.3 else { return }
+            if listening && tapMode { stopListening(); return }
+            if !listening { pressAt = Date(); tapMode = true; startListening() }
+        }
+    }
+
     func hotDown() {
+        if esc.tap == nil { Log.write("esc tap retry \(esc.start())") }
         if listening && tapMode { stopListening(); return }
         pressAt = Date(); tapMode = false
         startListening()

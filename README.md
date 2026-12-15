@@ -4,9 +4,11 @@ A voice pilot for the Mac, built on Claude computer use. It copies the public be
 
 ## Use
 
-- **Talk:** hold Control + Option + Space and speak, then let go. Or tap it once, speak, and stop talking (it stops after 1.4 s of quiet).
+- **Talk:** hold the right Option key and speak, then let go. Or tap it once, speak, and stop talking (it stops after 1.4 s of quiet). Backup key: Control + Option + Command + Space. (Control + Option + Space is taken: it switches the keyboard language on this Mac.)
 - **Steer:** press the hotkey again while it works, or within 2 minutes after, and say the next thing. It continues the same task.
 - **Stop:** press Esc twice. During a countdown, one Esc is enough.
+- It does not act until Accessibility is allowed and the Esc watcher runs.
+- If you say more after it asked to send ("no, wait"), the send does not run; Claude reads the new words first.
 - **Risky actions:** before it sends, posts, deletes or pays, the overlay shows a 3-second countdown. Esc stops it.
 - The overlay at the top centre shows what it heard and what it does. Claude never sees the overlay.
 - Menu bar icon (paper plane): dry run (real screenshots, no clicks), open the log, quit.
