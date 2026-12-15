@@ -134,6 +134,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
                     if combos.count > 1 && !dryRun { try? await Task.sleep(nanoseconds: 10_000_000) }   // 22 ms a key in a sequence
                 }
             }
+            if combos.count * n > 1 { Log.write("keys sent: \(combos.count * n)") }
             // The count stops the model from sending the same keys again when the screen looks the same.
             return .text(combos.count * n > 1 ? "Pressed \(combos.count * n) keys. All of them were sent." : "OK")
         case "hold_key":
