@@ -114,7 +114,8 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             post(e)
             return .text("OK")
         case "type":
-            guard let t = input["text"] as? String else { throw ToolFail("type needs text.") }
+            guard var t = input["text"] as? String else { throw ToolFail("type needs text.") }
+            if !dryRun { t = Executor.calcFix(t, frontBundle: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) }
             note("Typing “\(t.prefix(40))”")
             magic?.say("⌨︎  " + String(t.prefix(60)))
             await typeText(t)
@@ -418,6 +419,14 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
 
     /// Types text one character per key event. On a US/ABC layout, ASCII characters use their real key code
     /// (apps such as Calculator read key codes). The Unicode string is always set too, so other apps get the right character.
+    /// A sum typed into Calculator without "=" shows no result. Add the "=".
+    static func calcFix(_ t: String, frontBundle: String?) -> String {
+        guard frontBundle == "com.apple.calculator", t.count >= 3, !t.contains("="), !t.contains("\n"),
+              t.contains(where: { "+-*/x×÷^".contains($0) }), let l = t.last, l.isNumber || l == ")" || l == "%",
+              t.allSatisfy({ $0.isNumber || " +-*/x×÷^.,()%".contains($0) }) else { return t }
+        return t + "="
+    }
+
     func typeText(_ t: String) async {
         if dryRun { trace.append("type \(t)") }
         if t.count > 80 { await paste(t); return }

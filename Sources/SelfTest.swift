@@ -69,6 +69,11 @@ import Foundation
         check(ix.appNamed(in: "Switch to Google Chrome.")?.0 == "google chrome", "longest app name wins")
         check(ix.appNamed(in: "Open my Gmail and write a draft") == nil && ix.appNamed(in: "take notes about the calculator") == nil, "no app without an open verb")
 
+        check(Agent.doneReply(text: "DONE: Notes is open. [open_app Notes]", lastTool: "open_app") == "Notes is open.", "DONE line ends the task, bracket note removed")
+        check(Agent.doneReply(text: "DONE: all good", lastTool: "screenshot") == nil, "DONE with a final look does not end the task")
+        check(Agent.doneReply(text: "NEXT: find the button.", lastTool: "left_click") == nil, "NEXT line does not end the task")
+        check(Agent.clean("DONE: The pan costs 107,91 zł.") == "The pan costs 107,91 zł.", "protocol word removed from the reply")
+
         // 2. Executor: all 17 members, dry run
         let a0 = makeAgent()
         let ex = a0.exec
@@ -195,6 +200,10 @@ import Foundation
             check(r.echo.count == 2 && r.echo[0]["type"] as? String == "fallback", "blocks before the fallback are not echoed")
             check(r.results.count == 1 && r.results[0]["tool_use_id"] as? String == "x2", "only calls after the fallback are answered")
         } else { check(false, "fallback parse") }
+
+        check(Executor.calcFix("12*37", frontBundle: "com.apple.calculator") == "12*37=", "Calculator sum gets its =")
+        check(Executor.calcFix("12*37=", frontBundle: "com.apple.calculator") == "12*37=" && Executor.calcFix("12*37", frontBundle: "com.google.Chrome") == "12*37"
+              && Executor.calcFix("444", frontBundle: "com.apple.calculator") == "444", "no = where it does not belong")
 
         // 7. Speech labels
         let s = makeAgent()

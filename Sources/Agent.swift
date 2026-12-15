@@ -11,10 +11,10 @@ How the user's words reach you:
 - If nothing is clear yet, end your turn without acting and wait for the update. Do not guess.
 
 How to act:
-- Speed matters most. Do the whole task in one turn when you can predict each step.
-- End every turn that acts in one of two ways. (a) With finish and your one-sentence reply, when the actions of this turn complete the task and their result is predictable: an app opened, text typed, a shortcut pressed, a link opened. (b) With screenshot or zoom, when you must see the result before the next step. Never end a turn with actions only. A whole task in one turn: open_app Calculator, type "12*37=", finish.
-- Use open_app to open or switch apps, and open_url for a web page or a link that does the step directly. Prefer these, keyboard shortcuts and typing (numbers, text) over clicking through menus or buttons.
-- key takes one key or combo ("cmd+t", "return"), or several separated by spaces, pressed in order ("up left down right up"). Use one key call for many presses in a row.
+- Start every turn that uses tools with one line of text, then the tool calls. If the calls of this turn complete the task and their result is predictable (an app opened, text typed, a shortcut pressed, a link opened), the line is "DONE: " plus your one-sentence reply to the user. This ends the task with no extra round, so use it whenever you can. If you must see the result first, the line is "NEXT: " plus two or three words, and the last call of the turn is screenshot or zoom.
+  Examples: DONE: 12 times 37 is 444. [open_app Calculator, type "12*37="]   DONE: Notes is open. [open_app Notes]   NEXT: find the button. [open_url ..., screenshot]
+- Speed matters most. Use open_app to open or switch apps, and open_url for a web page or a link that does a step directly. Prefer these, keyboard shortcuts and typing (numbers, text) over clicking through menus or buttons.
+- For many key presses in a row, use one key call with the keys separated by spaces ("up left down right up").
 - Do not press Return after a typed "=": in Calculator Return repeats the last operation.
 - Press Return after typing only when the app needs it to submit (Spotlight, an address bar, a search box).
 - Do not use wait. Screenshots and zooms already wait until the screen stops changing, and open_app and open_url wait for the app or the page.
@@ -30,7 +30,7 @@ Risky actions:
 - Before any action that sends, posts, deletes, buys, pays or cannot be undone (send an email or message, delete files, submit a form, publish), call confirm_risky_action first, in the same turn, then the action itself. The user gets a short countdown to stop it.
 - If confirm_risky_action reports that the user stopped it, do not do that action.
 
-When the task is done, reply with one short sentence in the language the user spoke (Jordanian Arabic if they spoke Arabic).
+Every reply to the user, also the DONE line, is one short sentence in the language the user spoke (Jordanian Arabic if they spoke Arabic).
 """
 
 /// One request/response round with the API.
@@ -40,6 +40,7 @@ struct Round {
     var stop = ""
     var text = ""                        // final text for the overlay
     var usage: [String: Int] = [:]
+    var lastTool = ""                    // name of the last tool call in the batch
 }
 
 struct APIError: Error { let status: Int; let msg: String }
@@ -86,16 +87,6 @@ struct APIError: Error { let status: Int; let msg: String }
     var tools: [[String: Any]] {
         [
             ["type": "computer_toolset_20260801"],
-            [
-                "name": "finish",
-                "description": "End the task in this same turn, without another look. Put it LAST in a batch when you are sure the batch completes the task (for example you typed the calculation, or the answer is already on screen). If a call before it fails, the task does not end. If you are not sure, check with zoom first and finish in the next turn.",
-                "input_schema": [
-                    "type": "object",
-                    "properties": ["reply": ["type": "string", "description": "The one short sentence for the user, in the language they spoke."]],
-                    "required": ["reply"],
-                    "additionalProperties": false,
-                ],
-            ],
             [
                 "name": "point_out",
                 "description": "Draw on the user's screen to show them something: a hand-drawn circle, arrow or underline, with an optional short note. Use it when the user asks where something is, or to explain. It fades after 8 seconds and does not click anything.",
@@ -234,6 +225,24 @@ struct APIError: Error { let status: Int; let msg: String }
         return ["type": "text", "text": "[User drawing, from the Tayyar app] While talking, the user drew on the screen around these regions (x0, y0, x1, y1 in screenshot pixels): \(boxes.joined(separator: ", ")). Their ink also shows in the screenshot."]
     }
 
+    /// The reply text without the protocol word in front ("DONE: ", "NEXT: ") and without a bracket note at the end.
+    static func clean(_ text: String) -> String {
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for p in ["DONE:", "NEXT:"] where t.uppercased().hasPrefix(p) { t = String(t.dropFirst(p.count)) }
+        if let i = t.firstIndex(of: "\n") { t = String(t[..<i]) }
+        if let i = t.range(of: " [")?.lowerBound, t.hasSuffix("]") { t = String(t[..<i]) }
+        t = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? "Done." : t
+    }
+
+    /// The model ends a task inside its batch with a first line "DONE: reply". It does not count when the batch
+    /// ends with a look (the model wants to see the result first).
+    static func doneReply(text: String, lastTool: String) -> String? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.uppercased().hasPrefix("DONE:"), !["screenshot", "zoom"].contains(lastTool) else { return nil }
+        return clean(t)
+    }
+
     /// True when two transcripts differ only in case, punctuation or spacing (the final text often adds a full stop).
     static func sameWords(_ a: String, _ b: String) -> Bool {
         func norm(_ s: String) -> String {
@@ -323,6 +332,7 @@ struct APIError: Error { let status: Int; let msg: String }
             switch round.stop {
             case "tool_use":
                 let anyError = round.results.contains { ($0["is_error"] as? Bool) == true }
+                if finishReply == nil { finishReply = Agent.doneReply(text: round.text, lastTool: round.lastTool) }
                 if finishReply != nil, !anyError, !heardFinal {
                     // The task ended while the microphone is still open (tap mode). Wait for the final words;
                     // if they are the same words, no closing round is needed.
@@ -338,6 +348,15 @@ struct APIError: Error { let status: Int; let msg: String }
                     return
                 }
                 var c = round.results
+                // The batch did not end with a look: attach the settled screen to the last result, so the next round needs no look-only turn.
+                if !anyError, !["screenshot", "zoom"].contains(round.lastTool), !c.isEmpty, let shot = try? await exec.capture(region: nil) {
+                    var last = c[c.count - 1]
+                    var parts: [[String: Any]] = (last["content"] as? [[String: Any]]) ?? [["type": "text", "text": (last["content"] as? String) ?? "OK"]]
+                    parts.append(["type": "text", "text": "The screen after these actions:"])
+                    parts.append(ToolOut.image(shot).content[0])
+                    last["content"] = parts
+                    c[c.count - 1] = last
+                }
                 if let s = pendingSpeech() { c.append(s) }
                 if let i = pendingInk() { c.append(i) }
                 messages.append(["role": "user", "content": c])
@@ -349,7 +368,7 @@ struct APIError: Error { let status: Int; let msg: String }
                     if let s = pendingSpeech() { messages.append(["role": "user", "content": [s]]); continue }
                 }
                 Log.write(String(format: "task done in %.1fs, cost about $%.3f", Date().timeIntervalSince(utteranceStart), taskCost))
-                hud.show("✓ Done", round.text.isEmpty ? "Done." : round.text, hideAfter: 6)
+                hud.show("✓ Done", round.text.isEmpty ? "Done." : Agent.clean(round.text), hideAfter: 6)
                 return
             case "refusal":
                 hud.show("✕ Claude declined", round.text, hideAfter: 6); messages = []; return
@@ -551,6 +570,7 @@ struct APIError: Error { let status: Int; let msg: String }
                     }
                     cb["input"] = input
                     blocks[idx] = cb
+                    r.lastTool = cb["name"] as? String ?? ""
                     r.results.append(await runTool(cb, input: input, badJSON: bad, failed: &failed))
                 } else if cb["type"] as? String == "text" {
                     r.text += cb["text"] as? String ?? ""
