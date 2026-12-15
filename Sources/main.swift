@@ -42,6 +42,17 @@ import Speech
         menu.addItem(.separator())
         let dry = menu.addItem(withTitle: "Dry run (no clicks)", action: #selector(toggleDry(_:)), keyEquivalent: "")
         dry.target = self; dry.state = cfg.dryRun ? .on : .off
+        let modelItem = menu.addItem(withTitle: "Model", action: nil, keyEquivalent: "")
+        let models = NSMenu()
+        for (title, id) in App.models {
+            let it = models.addItem(withTitle: title, action: #selector(pickModel(_:)), keyEquivalent: "")
+            it.target = self; it.representedObject = id; it.state = cfg.model == id ? .on : .off
+        }
+        if !App.models.contains(where: { $0.1 == cfg.model }) {
+            let it = models.addItem(withTitle: cfg.model, action: #selector(pickModel(_:)), keyEquivalent: "")
+            it.target = self; it.representedObject = cfg.model; it.state = .on
+        }
+        modelItem.submenu = models
         let log = menu.addItem(withTitle: "Open log", action: #selector(openLog), keyEquivalent: "")
         log.target = self
         menu.addItem(.separator())
@@ -78,6 +89,22 @@ import Speech
     @objc func toggleDry(_ item: NSMenuItem) {
         cfg.dryRun.toggle(); exec.dryRun = cfg.dryRun; agent.cfg.dryRun = cfg.dryRun
         item.state = cfg.dryRun ? .on : .off
+    }
+
+    static let models: [(String, String)] = [
+        ("Haiku 5.5 (fastest)", "claude-haiku-5-5"),
+        ("Sonnet 5.5 (smarter, slower)", "claude-sonnet-5-5"),
+        ("Opus 5.5 (smartest, slowest)", "claude-opus-5-5"),
+    ]
+
+    /// Model choice in the menu bar: used from the next task on, and kept in the settings file.
+    @objc func pickModel(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String else { return }
+        cfg.model = id
+        agent.setModel(id)
+        Config.save(key: "model", value: id)
+        item.menu?.items.forEach { $0.state = ($0.representedObject as? String) == id ? .on : .off }
+        hud.show("✓ Model", item.title, hideAfter: 2)
     }
 
     @objc func openLog() { NSWorkspace.shared.open(Log.url) }

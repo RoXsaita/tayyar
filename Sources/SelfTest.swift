@@ -246,6 +246,17 @@ import Foundation
             check(ran["is_error"] == nil && !failed, "typing runs when the words are complete and unchanged")
         }
 
+        do {
+            let m = makeAgent()
+            m.setModel("claude-sonnet-5-5")
+            let th = m.requestBody()["thinking"] as? [String: Any]
+            check(th?["type"] as? String == "between_tools" && th?.count == 1 && !m.betas().contains("thinking-display-updates-2026-08-18"), "Sonnet 5.5: thinking off is between_tools, nothing else in it")
+            m.setModel("claude-haiku-5-5")
+            check((m.requestBody()["thinking"] as? [String: Any])?["type"] as? String == "disabled" && m.requestBody()["fallbacks"] == nil, "Haiku: thinking disabled, no fallbacks")
+            m.setModel("claude-opus-5-5")
+            check((m.requestBody()["thinking"] as? [String: Any])?["type"] as? String == "adaptive", "Opus: adaptive thinking")
+        }
+
         // 7. Speech labels
         let s = makeAgent()
         s.newUtterance(); s.update("open text", final: false)

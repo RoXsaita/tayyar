@@ -428,18 +428,19 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
                     if Executor.hasSheet(pid: b.processIdentifier), let esc = parseCombo("escape") {
                         await press(esc)          // the browser took the key as "Save page as": close that panel
                         Log.write("open_url: Gmail draft save went to the browser, closed the panel")
-                        return "Opened in \(b.localizedName ?? "the browser"). The new message is filled in but not saved as a draft yet. It is not sent."
+                        throw ToolFail("The new message opened and is filled in, but it is NOT saved as a draft yet (the save key did not reach Gmail). It is not sent. Look at the screen, click in the message, then press cmd+s.")
                     }
                     Log.write(String(format: "open_url: Gmail message saved as a draft after %.2fs", Date().timeIntervalSince(t0)))
                     return "Opened in \(b.localizedName ?? "the browser"). The new message is filled in and Tayyar saved it as a draft with cmd+s. It is not sent."
                 }
                 Log.write("open_url: Gmail message not saved (the compose page did not show in time)")
-                return "Opened in \(b.localizedName ?? "the browser"). The new message is NOT saved as a draft yet. Look at the screen; when the filled message shows, press cmd+s to save it."
+                // An error result, so a "DONE" line in the same turn is not believed.
+                throw ToolFail("The link opened, but the new message is NOT saved as a draft yet. It is not sent. Look at the screen; when the filled message shows, press cmd+s to save it.")
             }
         } else {
             await settle(cap: 5, frames: 4, minTime: 0.5)
             if Executor.gmailCompose(url) {
-                return "Opened in the browser. The new message is NOT saved as a draft yet. Look at the screen; when the filled message shows, press cmd+s to save it."
+                throw ToolFail("The link opened, but the new message is NOT saved as a draft yet. It is not sent. Look at the screen; when the filled message shows, press cmd+s to save it.")
             }
         }
         Log.write(String(format: "open_url %@: loaded in %.2fs", url.host ?? "", Date().timeIntervalSince(t0)))

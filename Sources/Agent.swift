@@ -37,6 +37,7 @@ Every reply to the user, also the DONE line, is one short sentence in the langua
 struct Round {
     var echo: [[String: Any]] = []       // assistant content to send back unchanged
     var results: [[String: Any]] = []    // tool results, in order
+    var note = ""                         // text of progress-note (thinking) blocks
     var stop = ""
     var text = ""                        // final text for the overlay
     var usage: [String: Int] = [:]
@@ -81,9 +82,27 @@ struct EarlyRoundDropped: Error {}
 
     init(cfg: Config, exec: Executor, hud: HUD) {
         self.cfg = cfg; self.exec = exec; self.hud = hud
-        useFallbacks = cfg.fallbacks && !cfg.model.contains("haiku")   // Haiku has no server-side fallback
-        useUpdates = cfg.showUpdates && !cfg.model.contains("haiku")
+        useFallbacks = false; useUpdates = false
         hasCredential = auth.kind != "none"
+        applyModel()
+    }
+
+    /// Haiku 5.5 and Sonnet 5.5 can answer without thinking first, which is faster. Opus and Fable always think.
+    var noThinking: Bool { cfg.haikuThinkingOff && (cfg.model.contains("haiku") || cfg.model.contains("sonnet-5-5")) }
+
+    func applyModel() {
+        useFallbacks = cfg.fallbacks && !cfg.model.contains("haiku")   // Haiku has no server-side fallback
+        useUpdates = cfg.showUpdates && !noThinking                    // progress notes need adaptive thinking
+    }
+
+    /// Switches the model while the app runs (menu bar). The next task starts with a new conversation and a new warm-up,
+    /// because thinking blocks and the prompt cache belong to one model.
+    func setModel(_ m: String) {
+        guard m != cfg.model else { return }
+        cfg.model = m
+        applyModel()
+        messages = []; lastWarm = .distantPast
+        Log.write("model: \(m)")
     }
 
     var tools: [[String: Any]] {
@@ -420,7 +439,7 @@ struct EarlyRoundDropped: Error {}
             switch round.stop {
             case "tool_use":
                 let anyError = round.results.contains { ($0["is_error"] as? Bool) == true }
-                if finishReply == nil { finishReply = Agent.doneReply(text: round.text, lastTool: round.lastTool) }
+                if finishReply == nil { finishReply = Agent.doneReply(text: round.text.isEmpty ? round.note : round.text, lastTool: round.lastTool) }
                 if finishReply != nil, !exec.frontMatches(speech: heard) { Log.write("DONE not believed: the named app is not in front"); finishReply = nil }
                 if finishReply != nil, !anyError, !heardFinal {
                     // The task ended while the microphone is still open (tap mode). Wait for the final words;
@@ -536,7 +555,10 @@ struct EarlyRoundDropped: Error {}
             "messages": messages,
         ]
         if useUpdates { body["thinking"] = ["type": "adaptive", "display": "updates"] }
-        else if cfg.model.contains("haiku") && cfg.haikuThinkingOff { body["thinking"] = ["type": "disabled"] }   // Haiku: act at once
+        else if noThinking {
+            // Act at once. Sonnet 5.5 refuses "disabled"; its thinking-off setting is "between_tools" (no other field allowed).
+            body["thinking"] = ["type": cfg.model.contains("sonnet-5-5") ? "between_tools" : "disabled"]
+        }
         if useFallbacks { body["fallbacks"] = "default" }
         return body
     }
@@ -669,6 +691,8 @@ struct EarlyRoundDropped: Error {}
                     r.results.append(await runTool(cb, input: input, badJSON: bad, failed: &failed))
                 } else if cb["type"] as? String == "text" {
                     r.text += cb["text"] as? String ?? ""
+                } else if cb["type"] as? String == "thinking" {
+                    r.note += cb["thinking"] as? String ?? ""      // Sonnet 5.5 can put its first line in a progress note
                 }
             case "message_delta":
                 if let d = ev["delta"] as? [String: Any], let s = d["stop_reason"] as? String { r.stop = s }

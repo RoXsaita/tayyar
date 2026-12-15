@@ -2,12 +2,12 @@ import Foundation
 
 /// Settings. Optional file: ~/.config/tayyar/config.json (any subset of the keys below).
 struct Config {
-    var model = "claude-haiku-5-5"   // fastest; set "model" in ~/.config/tayyar/config.json for Opus
+    var model = "claude-haiku-5-5"   // fastest; pick another in the menu bar, or set "model" in ~/.config/tayyar/config.json
     var effort = "low"              // low | medium | high
     var locale = "en-US"            // speech locale, e.g. "ar-SA"
     var countdownSeconds = 3.0      // before risky actions
     var dryRun = false              // true: real screenshots, no clicks or keys
-    var haikuThinkingOff = true    // Haiku answers without thinking first (faster)
+    var haikuThinkingOff = true    // Haiku and Sonnet 5.5 answer without thinking first (faster)
     var glideMs = 40.0             // visible cursor glide before a click
     var maxShotWidth = 1728.0       // screenshot width sent to Claude (points)
     var keepSessionSeconds = 120.0  // a new hotkey press within this time steers the same task
@@ -39,6 +39,17 @@ struct Config {
         if let v = d["fallbacks"] as? Bool { c.fallbacks = v }
         if let v = d["showUpdates"] as? Bool { c.showUpdates = v }
         return c
+    }
+}
+
+extension Config {
+    /// Writes one setting to the settings file and keeps the others.
+    static func save(key: String, value: Any) {
+        let url = dir.appendingPathComponent("config.json")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var d = ((try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+        d[key] = value
+        if let data = try? JSONSerialization.data(withJSONObject: d, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: url, options: .atomic) }
     }
 }
 
