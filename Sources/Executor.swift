@@ -400,6 +400,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         magic?.say("↗︎  " + (url.host ?? "link"))
         if dryRun { trace.append("url \(t)"); return "Opened \(url.host ?? t) (dry run)." }
         let t0 = Date()
+        if Executor.gmailCompose(url) { return try await gmailDraft(url, t0: t0) }
         // The browser's window title tells when the new page has arrived; then the screen must stand still.
         let browser = NSWorkspace.shared.urlForApplication(toOpen: url).flatMap { running($0) }
         let before = browser.flatMap { Executor.windowTitle(pid: $0.processIdentifier) }
@@ -415,33 +416,8 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             }
             Log.write(String(format: "open_url: page title after %.2fs", Date().timeIntervalSince(t0)))
             await settle(cap: 3, frames: 6, minTime: 0.3)
-            if Executor.gmailCompose(url) {
-                // Gmail does not keep a message opened by a compose link. Save it as a draft here, so no extra round is needed.
-                let t1 = Date()
-                while Date().timeIntervalSince(t1) < 3, !(Executor.windowTitle(pid: b.processIdentifier) ?? "").hasPrefix("Compose Mail"), !stopped {
-                    try? await Task.sleep(nanoseconds: 80_000_000)
-                }
-                if (Executor.windowTitle(pid: b.processIdentifier) ?? "").hasPrefix("Compose Mail"), b.isActive, let save = parseCombo("cmd+s") {
-                    await settle(cap: 1.5, frames: 4, minTime: 0.2)
-                    await press(save)
-                    try? await Task.sleep(nanoseconds: 450_000_000)
-                    if Executor.hasSheet(pid: b.processIdentifier), let esc = parseCombo("escape") {
-                        await press(esc)          // the browser took the key as "Save page as": close that panel
-                        Log.write("open_url: Gmail draft save went to the browser, closed the panel")
-                        throw ToolFail("The new message opened and is filled in, but it is NOT saved as a draft yet (the save key did not reach Gmail). It is not sent. Look at the screen, click in the message, then press cmd+s.")
-                    }
-                    Log.write(String(format: "open_url: Gmail message saved as a draft after %.2fs", Date().timeIntervalSince(t0)))
-                    return "Opened in \(b.localizedName ?? "the browser"). The new message is filled in and Tayyar saved it as a draft with cmd+s. It is not sent."
-                }
-                Log.write("open_url: Gmail message not saved (the compose page did not show in time)")
-                // An error result, so a "DONE" line in the same turn is not believed.
-                throw ToolFail("The link opened, but the new message is NOT saved as a draft yet. It is not sent. Look at the screen; when the filled message shows, press cmd+s to save it.")
-            }
         } else {
             await settle(cap: 5, frames: 4, minTime: 0.5)
-            if Executor.gmailCompose(url) {
-                throw ToolFail("The link opened, but the new message is NOT saved as a draft yet. It is not sent. Look at the screen; when the filled message shows, press cmd+s to save it.")
-            }
         }
         Log.write(String(format: "open_url %@: loaded in %.2fs", url.host ?? "", Date().timeIntervalSince(t0)))
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "the browser"
@@ -474,6 +450,127 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         var t: CFTypeRef?
         guard AXUIElementCopyAttributeValue(win as! AXUIElement, kAXTitleAttribute as CFString, &t) == .success else { return nil }
         return t as? String
+    }
+
+    /// A Gmail compose link fills a full-page message that Gmail does not keep as a draft (seen live, 15 Dec 2026).
+    /// So the app opens Gmail's own new-message window instead and types the fields: that window saves itself as a draft.
+    /// It types only when the address bar shows that the window exists; else it reports a failure and types nothing.
+    func gmailDraft(_ link: URL, t0: Date) async throws -> String {
+        let f = Executor.gmailFields(link)
+        let target = URL(string: "https://mail.google.com/mail/u/\(f.account)/#inbox?compose=new")!
+        guard let appURL = NSWorkspace.shared.urlForApplication(toOpen: target) else { throw ToolFail("No browser to open Gmail.") }
+        guard NSWorkspace.shared.open(target) else { throw ToolFail("The browser did not open Gmail.") }
+        lastInputAt = Date()
+        var ready = false
+        var lastSeen = "", reads = 0
+        var b: NSRunningApplication? = nil
+        while Date().timeIntervalSince(t0) < 10 && !stopped {
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            if b == nil { b = running(appURL) }
+            guard let pid = b?.processIdentifier, let a = Executor.browserAddress(pid: pid) else { reads += 1; continue }
+            lastSeen = a
+            // The new-message window is there when the keyboard focus is in its To field (a combo box inside the page).
+            if a.contains("mail.google.com"), a.contains("compose="), Executor.focusedRole(pid: pid) == "AXComboBox" { ready = true; break }
+        }
+        if !ready { Log.write("open_url: address bar last read: \(lastSeen.prefix(90)) (failed reads: \(reads), browser \(b?.localizedName ?? "nil") active=\(b?.isActive ?? false))") }
+        guard ready, let br = b, br.isActive, !stopped else {
+            Log.write("open_url: Gmail new-message window did not show in time, nothing typed")
+            throw ToolFail("Gmail opened, but the new message window did not show in time. Nothing is filled in and nothing is sent. Look at the screen; if the window is there, click its fields and type.")
+        }
+        await settle(cap: 1.0, frames: 3, minTime: 0.2)
+        // The cursor starts in the To field. Tab goes to the subject, then to the text.
+        guard let tab = parseCombo("tab"), br.isActive,
+              let now = Executor.browserAddress(pid: br.processIdentifier), now.contains("mail.google.com"), now.contains("compose="),
+              Executor.focusedRole(pid: br.processIdentifier) == "AXComboBox" else {
+            throw ToolFail("Gmail opened a new message window, but it lost the focus. Nothing is filled in. Look at the screen and fill in the fields.")
+        }
+        if !f.to.isEmpty { await typeText(f.to); try? await Task.sleep(nanoseconds: 200_000_000) }
+        await press(tab); try? await Task.sleep(nanoseconds: 150_000_000)
+        if !f.subject.isEmpty { await typeText(f.subject); try? await Task.sleep(nanoseconds: 100_000_000) }
+        await press(tab); try? await Task.sleep(nanoseconds: 150_000_000)
+        if !f.body.isEmpty { await typeText(f.body) }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        Log.write(String(format: "open_url: Gmail draft typed into the new message window after %.2fs", Date().timeIntervalSince(t0)))
+        if f.hasCopies {
+            throw ToolFail("Gmail has a new message window with the recipient, subject and text typed in, but Cc and Bcc are NOT filled in. Add them on the screen. Nothing is sent.")
+        }
+        return "Gmail (\(br.localizedName ?? "browser")) has a new message window. Tayyar typed the recipient, subject and text into it, and Gmail keeps it as a draft by itself. It is not sent."
+    }
+
+    struct GmailFields { var to = "", subject = "", body = "", account = "0", hasCopies = false }
+
+    /// The fields of a Gmail compose link. "+" means a space, as in web forms.
+    static func gmailFields(_ url: URL) -> GmailFields {
+        var f = GmailFields()
+        let parts = url.path.split(separator: "/").map(String.init)
+        if let i = parts.firstIndex(of: "u"), i + 1 < parts.count, Int(parts[i + 1]) != nil { f.account = parts[i + 1] }
+        for item in URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQueryItems ?? [] {
+            let v = (item.value ?? "").replacingOccurrences(of: "+", with: "%20").removingPercentEncoding ?? ""
+            switch item.name.lowercased() {
+            case "to": f.to = v.replacingOccurrences(of: "\n", with: " ")
+            case "su", "subject": f.subject = v.replacingOccurrences(of: "\n", with: " ")
+            case "body": f.body = v
+            case "cc", "bcc": if !v.isEmpty { f.hasCopies = true }
+            default: break
+            }
+        }
+        return f
+    }
+
+    /// The role of the element that has the keyboard focus in this app.
+    static func focusedRole(pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var f: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &f) == .success, let el = f else { return nil }
+        var r: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el as! AXUIElement, kAXRoleAttribute as CFString, &r) == .success else { return nil }
+        return r as? String
+    }
+
+    /// The text in the browser's address field: the first text field inside the toolbar of the focused window.
+    static func browserAddress(pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var w: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &w) == .success, let win = w else { return nil }
+        func role(_ e: AXUIElement) -> String {
+            var r: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &r) == .success ? (r as? String ?? "") : ""
+        }
+        func kids(_ e: AXUIElement) -> [AXUIElement] {
+            var k: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &k) == .success ? (k as? [AXUIElement] ?? []) : []
+        }
+        // Level by level to the toolbar (the tab strip can hold hundreds of items), never into the page itself.
+        var level: [AXUIElement] = [win as! AXUIElement]
+        var toolbars: [AXUIElement] = []
+        var seen = 0
+        for _ in 0..<9 {
+            var next: [AXUIElement] = []
+            for e in level {
+                seen += 1
+                if seen > 1500 { break }
+                let r = role(e)
+                if r == "AXToolbar" { toolbars.append(e); continue }
+                if r == "AXWebArea" || r == "AXTabGroup" || r == "AXOutline" || r == "AXList" { continue }
+                next.append(contentsOf: kids(e))
+            }
+            if !toolbars.isEmpty || next.isEmpty { break }
+            level = next
+        }
+        func field(_ e: AXUIElement, depth: Int) -> String? {
+            let r = role(e)
+            if r == "AXTextField" || r == "AXComboBox" {
+                var v: CFTypeRef?
+                if AXUIElementCopyAttributeValue(e, kAXValueAttribute as CFString, &v) == .success, let s = v as? String { return s }
+            }
+            guard depth < 4 else { return nil }
+            for k in kids(e) { if let s = field(k, depth: depth + 1) { return s } }
+            return nil
+        }
+        for t in toolbars { if let s = field(t, depth: 0) { return s } }
+        return nil
     }
 
     /// The one place that reads an address for open_url: trimmed, http or https only, with a host. Nil for anything else.

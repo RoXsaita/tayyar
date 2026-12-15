@@ -76,6 +76,7 @@ struct EarlyRoundDropped: Error {}
     var countdownActive = false
     var countdownStopped = false
     var confirmedInTurn = false
+    var ranInRound = 0               // tools that really ran in this round (not held, not halted)
 
     // cost
     var taskCost = 0.0
@@ -124,7 +125,7 @@ struct EarlyRoundDropped: Error {}
             ],
             [
                 "name": "open_url",
-                "description": "Open a web address in the user's browser, in a new tab, and return when the page has loaded. Use it to go to a site, and for links that do a step directly: a new Gmail message with the fields filled (https://mail.google.com/mail/?view=cm&fs=1&to=ADDRESS&su=SUBJECT&body=BODY; it opens the message, saves it as a draft and does not send it; the result says if the draft was saved), a Google search (https://www.google.com/search?q=WORDS), a YouTube search (https://www.youtube.com/results?search_query=WORDS), a place on Google Maps (https://www.google.com/maps/search/PLACE). Percent-encode the values. http and https only.",
+                "description": "Open a web address in the user's browser, in a new tab, and return when the page has loaded. Use it to go to a site, and for links that do a step directly: a new Gmail message with the fields filled (https://mail.google.com/mail/?view=cm&fs=1&to=ADDRESS&su=SUBJECT&body=BODY; the app opens a new message window, types the fields, and Gmail keeps it as a draft; it does not send it; the result says if this worked), a Google search (https://www.google.com/search?q=WORDS), a YouTube search (https://www.youtube.com/results?search_query=WORDS), a place on Google Maps (https://www.google.com/maps/search/PLACE). Percent-encode the values. http and https only.",
                 "input_schema": [
                     "type": "object",
                     "properties": ["url": ["type": "string", "description": "The full address, starting with https://."]],
@@ -358,6 +359,26 @@ struct EarlyRoundDropped: Error {}
         return ["type": "text", "text": "[\(label)]: \(heard)"]
     }
 
+    /// An early round (planned on half a sentence) did nothing. Forget it and put the newest words in the place of the
+    /// old ones, so the next request reads like a first request. The model then plans as well as with no early start.
+    func askAgainWithFullWords(dropAssistant: Bool) -> Bool {
+        let ui = messages.count - (dropAssistant ? 2 : 1)
+        guard ui >= 0, messages[ui]["role"] as? String == "user", var c = messages[ui]["content"] as? [[String: Any]],
+              let i = c.lastIndex(where: { b in
+                  let t = b["text"] as? String ?? ""
+                  return t.hasPrefix("[User speech") || t.hasPrefix("[Speech update")
+              }) else { return false }
+        if dropAssistant {
+            guard messages.last?["role"] as? String == "assistant" else { return false }
+            messages.removeLast()
+        }
+        sent = ""; sentFinal = false
+        guard let s = pendingSpeech() else { return true }
+        c[i] = s
+        messages[ui]["content"] = c
+        return true
+    }
+
     /// Start acting on what was heard so far.
     /// Set by the app: true only when the Esc watcher runs and Accessibility is granted.
     var canAct: () -> (Bool, String) = { (true, "") }
@@ -418,13 +439,13 @@ struct EarlyRoundDropped: Error {}
             if rounds > maxRounds { hud.show("■ Stopped", "Too many steps.", hideAfter: 4); Log.write("stop: max rounds"); messages = []; return }
             confirmedInTurn = false
             finishReply = nil
+            ranInRound = 0
+            let earlyRound = !sentFinal          // this request goes out on half a sentence
             let round: Round
             do { round = try await stream() } catch is EarlyRoundDropped {
                 Log.write("early round dropped: the full words arrived first")
                 rounds -= 1
-                if let s = pendingSpeech(), var last = messages.last, last["role"] as? String == "user", var c = last["content"] as? [[String: Any]] {
-                    c.append(s); last["content"] = c; messages[messages.count - 1] = last
-                }
+                _ = askAgainWithFullWords(dropAssistant: false)
                 continue
             } catch {
                 if Task.isCancelled || exec.stopped { return }
@@ -439,6 +460,11 @@ struct EarlyRoundDropped: Error {}
             switch round.stop {
             case "tool_use":
                 let anyError = round.results.contains { ($0["is_error"] as? Bool) == true }
+                if earlyRound, ranInRound == 0, anyError, !Agent.sameWords(heard, sent), askAgainWithFullWords(dropAssistant: true) {
+                    Log.write("early round forgotten: nothing ran, the words went on")
+                    rounds -= 1
+                    continue
+                }
                 if finishReply == nil { finishReply = Agent.doneReply(text: round.text.isEmpty ? round.note : round.text, lastTool: round.lastTool) }
                 if finishReply != nil, !exec.frontMatches(speech: heard) { Log.write("DONE not believed: the named app is not in front"); finishReply = nil }
                 if finishReply != nil, !anyError, !heardFinal {
@@ -476,6 +502,11 @@ struct EarlyRoundDropped: Error {}
                 if !heardFinal || heard != sent {
                     hud.show("● Listening", heard)
                     if !heardFinal { await waitSettled(cap: 8) }      // not on every new word: wait for the end or a pause
+                    if earlyRound, round.results.isEmpty, !Agent.sameWords(heard, sent), askAgainWithFullWords(dropAssistant: true) {
+                        Log.write("early round forgotten: it only waited")
+                        rounds -= 1
+                        continue
+                    }
                     if let s = pendingSpeech() { messages.append(["role": "user", "content": [s]]); continue }
                 }
                 Log.write("reply: \(Agent.clean(round.text).prefix(120))")
@@ -749,6 +780,7 @@ struct EarlyRoundDropped: Error {}
                 return res
             }
         }
+        ranInRound += 1
         if !firstActionLogged {
             firstActionLogged = true
             Log.write(String(format: "first action %@ after %.2fs from hotkey, %.2fs after listen start, final=%@", name, Date().timeIntervalSince(utteranceStart), Date().timeIntervalSince(listenStart), heardFinal ? "yes" : "no"))

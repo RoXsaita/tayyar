@@ -226,6 +226,13 @@ if args.count > 1 {
     Task { @MainActor in
         switch args[1] {
         case "--selftest": exit(await SelfTest.run() ? 0 : 1)
+        case "--address":
+            // Debug: the address field of the default browser, as the app reads it.
+            let t0 = Date()
+            let app = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!).flatMap { u in
+                NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == u.standardizedFileURL } }
+            print(app.flatMap { Executor.browserAddress(pid: $0.processIdentifier) } ?? "nil", String(format: "(%.3fs)", Date().timeIntervalSince(t0)))
+            exit(0)
         case "--run":
             // Test: act on typed words, as if spoken. --dry: real screenshots, no clicks. --max N: round limit.
             var cfg = Config.load()

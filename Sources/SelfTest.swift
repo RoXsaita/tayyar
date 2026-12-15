@@ -257,6 +257,13 @@ import Foundation
             check((m.requestBody()["thinking"] as? [String: Any])?["type"] as? String == "adaptive", "Opus: adaptive thinking")
         }
 
+        do {
+            let f = Executor.gmailFields(URL(string: "https://mail.google.com/mail/u/1/?view=cm&fs=1&to=dana%40example.com&su=Test+from%20Tayyar&body=1%2B1%0AHello")!)
+            check(f.to == "dana@example.com" && f.subject == "Test from Tayyar" && f.body == "1+1\nHello" && f.account == "1" && !f.hasCopies, "Gmail link fields are read")
+            let g = Executor.gmailFields(URL(string: "https://mail.google.com/mail/?view=cm&cc=a%40b.com&su=Hi")!)
+            check(g.account == "0" && g.hasCopies && g.to.isEmpty, "Gmail link: default account, Cc seen")
+        }
+
         // 7. Speech labels
         let s = makeAgent()
         s.newUtterance(); s.update("open text", final: false)
