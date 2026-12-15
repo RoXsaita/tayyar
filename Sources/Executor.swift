@@ -494,7 +494,9 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
               Executor.focusedRole(pid: br.processIdentifier) == "AXComboBox" else {
             throw ToolFail("Gmail opened a new message window, but it lost the focus. Nothing is filled in. Look at the screen and fill in the fields.")
         }
-        if !f.to.isEmpty { await typeText(f.to); try? await Task.sleep(nanoseconds: 200_000_000) }
+        // Only a full address is typed: with a bare name, Gmail's suggestion list could put in the wrong person.
+        let fullAddress = f.to.contains("@") && !f.to.contains(" ")
+        if fullAddress { await typeText(f.to); try? await Task.sleep(nanoseconds: 200_000_000) }
         await press(tab); try? await Task.sleep(nanoseconds: 150_000_000)
         if !f.subject.isEmpty { await typeText(f.subject); try? await Task.sleep(nanoseconds: 100_000_000) }
         await press(tab); try? await Task.sleep(nanoseconds: 150_000_000)
@@ -503,6 +505,9 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         Log.write(String(format: "open_url: Gmail draft typed into the new message window after %.2fs", Date().timeIntervalSince(t0)))
         if f.hasCopies {
             throw ToolFail("Gmail has a new message window with the recipient, subject and text typed in, but Cc and Bcc are NOT filled in. Add them on the screen. Nothing is sent.")
+        }
+        if !f.to.isEmpty && !fullAddress {
+            throw ToolFail("Gmail has a new message window with the subject and text typed in, but the recipient is NOT filled in: \"\(f.to)\" is not a full email address. Ask the user for the address, or pick the person on the screen. Nothing is sent.")
         }
         return "Gmail (\(br.localizedName ?? "browser")) has a new message window. Tayyar typed the recipient, subject and text into it, and Gmail keeps it as a draft by itself. It is not sent."
     }
