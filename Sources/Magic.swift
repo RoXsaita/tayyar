@@ -128,7 +128,7 @@ import QuartzCore
 
     func moveTag() {
         CATransaction.begin(); CATransaction.setAnimationDuration(0.22)
-        tagBox.position = CGPoint(x: arrow.position.x + 30, y: arrow.position.y + 38)
+        tagBox.position = CGPoint(x: arrow.position.x + 36, y: arrow.position.y + 46)
         CATransaction.commit()
     }
 
