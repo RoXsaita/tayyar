@@ -90,6 +90,16 @@ func parseCombo(_ text: String) -> KeyCombo? {
     return nil
 }
 
+/// Parses several keys separated by spaces, pressed in order: "up left down right". Nil if any part is unknown
+/// or there is only one part.
+func parseKeySequence(_ text: String) -> [KeyCombo]? {
+    let parts = text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "," }).map(String.init)
+    guard parts.count > 1 else { return nil }
+    var out: [KeyCombo] = []
+    for p in parts { guard let c = parseCombo(p) else { return nil }; out.append(c) }
+    return out
+}
+
 /// Shortcuts that usually send, delete or post. They get the countdown if no confirm came first.
 func isRiskyCombo(_ c: KeyCombo) -> Bool {
     guard c.flags.contains(.maskCommand) else { return false }

@@ -214,12 +214,13 @@ if args.count > 1 {
             var last = Date.distantPast
             esc.onEsc = { if ag.countdownActive { ag.countdownStopped = true } else if Date().timeIntervalSince(last) < 0.7 { ag.stopAll() } else { last = Date() } }
             ag.newUtterance()
-            // Speaking a sentence takes about 3 s; the warm-up runs in that time. The timer then starts when the words are final.
-            // The caption shows the words arriving, as if spoken (for demos).
+            // Speaking a sentence takes about 3 s; the warm-up runs in that time. The words arrive one by one, as live
+            // speech-to-text gives them, and the caption shows them (for demos). The timer then starts when the words are final.
             let words = args[2].split(separator: " ").map(String.init)
             let step = UInt64(2_700_000_000 / max(1, words.count))
             for i in 1...max(1, words.count) {
                 hud.show("● Listening", words.prefix(i).joined(separator: " "))
+                if !args.contains("--no-partials") { ag.update(words.prefix(i).joined(separator: " "), final: false) }
                 for j in 0..<3 { hud.level(Float((i + j) % 4) / 3 * 0.9); try? await Task.sleep(nanoseconds: step / 3) }
             }
             try? await Task.sleep(nanoseconds: 300_000_000)
@@ -250,6 +251,14 @@ if args.count > 1 {
             try? await Task.sleep(nanoseconds: 700_000_000)
             let p3 = Process(); p3.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p3.arguments = ["-x", out.replacingOccurrences(of: ".png", with: "-3.png")]
             try? p3.run(); p3.waitUntilExit()
+        case "--dump-body":
+            // Test: print the request body (no messages) so a timing probe can send the same shape.
+            var cfg = Config.load()
+            if let i = args.firstIndex(of: "--model"), i + 1 < args.count { cfg.model = args[i + 1] }
+            let ex = Executor(cfg: cfg); ex.fakeShots = true
+            let ag = Agent(cfg: cfg, exec: ex, hud: HUD(headless: true))
+            let d = try! JSONSerialization.data(withJSONObject: ["body": ag.requestBody(), "betas": ag.betas()], options: [.sortedKeys])
+            FileHandle.standardOutput.write(d)
         case "--locales":
             for id in ["en-US", "en-GB", "ar-SA", "ar-AE", "ar-JO", "ar"] {
                 let r = SFSpeechRecognizer(locale: Locale(identifier: id))

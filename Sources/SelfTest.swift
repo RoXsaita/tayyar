@@ -56,6 +56,19 @@ import Foundation
         check(parseCombo("ج")?.char == "ج", "non-Latin char typed as text")
         check(isRiskyCombo(parseCombo("cmd+return")!) && isRiskyCombo(parseCombo("cmd+shift+d")!) && !isRiskyCombo(parseCombo("cmd+t")!), "risky shortcut list")
 
+        // 1b. Key sequences, same-words check, app names in speech
+        check(parseKeySequence("up left down right")?.map { $0.code } == [126, 123, 125, 124], "key sequence parsed in order")
+        check(parseKeySequence("up bogus") == nil && parseKeySequence("up") == nil, "bad or single sequence refused")
+        check((parseKeySequence("a cmd+return") ?? []).contains(where: isRiskyCombo), "risky key inside a sequence is seen")
+        check(Agent.sameWords("Open the calculator and work out 12 times 37.", "open the calculator and work out 12 times 37"), "final text with a full stop is the same words")
+        check(!Agent.sameWords("send it", "send it no wait"), "more words are not the same words")
+        let ix = Executor(cfg: Config()); ix.fakeShots = true
+        ix.appIndex = ["calculator": URL(fileURLWithPath: "/System/Applications/Calculator.app"), "chrome": URL(fileURLWithPath: "/Applications/Google Chrome.app"),
+                       "google chrome": URL(fileURLWithPath: "/Applications/Google Chrome.app"), "notes": URL(fileURLWithPath: "/System/Applications/Notes.app")]
+        check(ix.appNamed(in: "Open the calculator and work out 12 times")?.0 == "calculator", "app named in partial speech")
+        check(ix.appNamed(in: "Switch to Google Chrome.")?.0 == "google chrome", "longest app name wins")
+        check(ix.appNamed(in: "Open my Gmail and write a draft") == nil && ix.appNamed(in: "take notes about the calculator") == nil, "no app without an open verb")
+
         // 2. Executor: all 17 members, dry run
         let a0 = makeAgent()
         let ex = a0.exec
@@ -81,6 +94,13 @@ import Foundation
         do { _ = try await ex.run("left_click", ["coordinate": [99999, 1]]); check(false, "out-of-screen click refused") }
         catch { check(true, "out-of-screen click refused") }
         check(ex.trace.contains("type Hello\nمرحبا") && ex.trace.contains("key cmd+a"), "dry-run trace records actions")
+        _ = try? await ex.run("key", ["text": "up left down"])
+        check(ex.trace.filter { $0.hasPrefix("key ") }.suffix(3) == ["key up", "key left", "key down"], "key sequence runs in order")
+        check((try? await ex.openURL("https://mail.google.com/mail/?view=cm&fs=1&su=Hi")) != nil && ex.trace.last?.hasPrefix("url https://mail.google.com") == true, "open_url accepts https")
+        for bad in ["file:///etc/passwd", "mailto:a@b.c", "javascript:alert(1)", "tel:123", "notaurl"] {
+            if (try? await ex.openURL(bad)) != nil { check(false, "open_url must refuse \(bad)") }
+        }
+        check(true, "open_url refuses other schemes")
 
         // 3. SSE stream: thinking, batch of tools, confirm, failure, halt
         let a = makeAgent()
@@ -193,6 +213,8 @@ import Foundation
         check(data != nil, "request body is valid JSON")
         let tools = body["tools"] as! [[String: Any]]
         check(tools[0].count == 1 && tools[0]["type"] as? String == "computer_toolset_20260801", "toolset entry has no name or size")
+        check(tools.allSatisfy { $0["strict"] == nil }, "no strict schemas (they add a slow first reply)")
+        check(tools.contains { $0["name"] as? String == "open_url" }, "open_url tool declared")
         check((body["output_config"] as? [String: Any])?["effort"] as? String == "low", "effort set explicitly")
         check(body["temperature"] == nil, "no sampling params")
         check(s.betas().contains("thinking-display-updates-2026-08-18"), "updates beta header")

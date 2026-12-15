@@ -44,6 +44,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         let w = min(cfg.maxShotWidth, Double(screen.width))
         shotW = Int(w.rounded())
         shotH = Int((Double(screen.height) * w / Double(screen.width)).rounded())
+        buildAppIndex()
     }
 
     // MARK: entry
@@ -119,13 +120,19 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             await typeText(t)
             return .text("OK")
         case "key":
-            guard let t = input["text"] as? String, let combo = parseCombo(t) else {
-                throw ToolFail("Unknown key or combo: \(input["text"] ?? ""). Use names like cmd+t, return, tab, escape, up.")
+            guard let t = input["text"] as? String, let combos = parseCombo(t).map({ [$0] }) ?? parseKeySequence(t) else {
+                throw ToolFail("Unknown key or combo: \(input["text"] ?? ""). Use names like cmd+t, return, tab, escape, up; several keys go in one text, separated by spaces.")
             }
             let n = Int(max(1, min(100, num(input["repeat"] ?? 1) ?? 1)))
-            note("Key \(t)")
-            magic?.say(prettyKeys(t) + (n > 1 ? "  ×\(n)" : ""))
-            for _ in 0..<n { await press(combo) }
+            note("Key \(t.prefix(40))")
+            magic?.say(combos.count > 1 ? combos.prefix(8).map { prettyKeys($0.label) }.joined(separator: " ") + (combos.count > 8 ? " …" : "") : prettyKeys(t) + (n > 1 ? "  ×\(n)" : ""))
+            for _ in 0..<n {
+                for c in combos {
+                    if stopped { throw ToolFail("Stopped by the user.") }
+                    await press(c)
+                    if combos.count > 1 && !dryRun { try? await Task.sleep(nanoseconds: 10_000_000) }   // 22 ms a key in a sequence
+                }
+            }
             return .text("OK")
         case "hold_key":
             guard let t = input["text"] as? String, let combo = parseCombo(t) else { throw ToolFail("Unknown key: \(input["text"] ?? "")") }
@@ -272,24 +279,97 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         }
     }
 
-    /// Opens or switches to an app by name and returns when it is frontmost (at most 4 s).
+    // MARK: apps and links
+
+    /// Installed apps: lower-case name or short name -> bundle URL. Built once, off the main thread.
+    var appIndex: [String: URL] = [:]
+    var prepared: Set<String> = []
+
+    func buildAppIndex() {
+        DispatchQueue.global(qos: .utility).async {
+            var idx: [String: URL] = [:]
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            let dirs = ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities",
+                        home + "/Applications", "/System/Library/CoreServices/Applications"]
+            for d in dirs {
+                for f in (try? FileManager.default.contentsOfDirectory(atPath: d)) ?? [] where f.hasSuffix(".app") {
+                    let name = String(f.dropLast(4)).lowercased()
+                    let url = URL(fileURLWithPath: d + "/" + f)
+                    if idx[name] == nil { idx[name] = url }
+                    for pre in ["google ", "microsoft ", "adobe ", "apple "] where name.hasPrefix(pre) {
+                        let short = String(name.dropFirst(pre.count))
+                        if short.count >= 4, idx[short] == nil { idx[short] = url }
+                    }
+                }
+            }
+            DispatchQueue.main.async { self.appIndex = idx; Log.write("app index: \(idx.count) names") }
+        }
+    }
+
+    func running(_ url: URL) -> NSRunningApplication? {
+        NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url.standardizedFileURL }
+    }
+
+    /// The app the words ask to open ("open the calculator", "switch to Chrome"), if it is installed.
+    func appNamed(in speech: String) -> (String, URL)? {
+        guard !appIndex.isEmpty else { return nil }
+        let t = " " + speech.lowercased().unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : " " }.joined()
+            .split(separator: " ").joined(separator: " ") + " "
+        for verb in [" open ", " launch ", " start ", " switch to ", " go to ", " bring up ", " show me ", " use "] {
+            var from = t.startIndex
+            while let r = t.range(of: verb, range: from..<t.endIndex) {
+                var rest = String(t[r.upperBound...])
+                for art in ["up ", "the ", "my ", "app "] where rest.hasPrefix(art) { rest = String(rest.dropFirst(art.count)) }
+                // The longest installed name that starts the rest of the sentence, on a word boundary.
+                let hit = appIndex.keys.filter { rest.hasPrefix($0 + " ") }.max { $0.count < $1.count }
+                if let hit, let url = appIndex[hit] { return (hit, url) }
+                from = r.upperBound
+            }
+        }
+        return nil
+    }
+
+    /// While the user still talks: start a named app in the background, without taking the focus.
+    /// This only prepares. It is safe to do on words that are not final, because nothing is typed or clicked.
+    func prepare(for speech: String) {
+        guard !dryRun, !fakeShots, let (name, url) = appNamed(in: speech), !prepared.contains(name) else { return }
+        prepared.insert(name)
+        guard running(url) == nil else { return }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false; cfg.addsToRecentItems = false
+        Log.write("prepare: starting \(name) in the background")
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, err in
+            if let err { Log.write("prepare failed: \(err.localizedDescription)") }
+        }
+    }
+
+    /// Opens or switches to an app by name and returns when it is frontmost and ready for keys (at most 4 s).
     func openApp(_ name: String) async throws -> String {
         let n = name.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty, !n.contains("/") else { throw ToolFail("Give the app name only, e.g. Calculator.") }
         note("Opening \(n)")
         if dryRun { trace.append("open \(n)"); return "\(n) is frontmost (dry run)." }
-        let key0 = n.lowercased().replacingOccurrences(of: ".app", with: "")
-        // Already running: bring it to the front, no new process.
-        if let app = NSWorkspace.shared.runningApplications.first(where: { $0.activationPolicy == .regular && ($0.localizedName?.lowercased() ?? "") == key0 }) {
-            app.activate()
-            let t0 = Date()
-            while Date().timeIntervalSince(t0) < 1.5 {
-                if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier {
-                    return "\(app.localizedName ?? n) is open and frontmost."
+        let key = n.lowercased().replacingOccurrences(of: ".app", with: "")
+        let t0 = Date()
+        let byName = NSWorkspace.shared.runningApplications.first { $0.activationPolicy == .regular && ($0.localizedName?.lowercased() ?? "") == key }
+        if let url = appIndex[key] ?? byName?.bundleURL {
+            // A launch that started while the user talked may still be in progress.
+            let before = running(url)
+            if let r = before { while !r.isFinishedLaunching && Date().timeIntervalSince(t0) < 4 { try? await Task.sleep(nanoseconds: 10_000_000) } }
+            let cfg = NSWorkspace.OpenConfiguration(); cfg.activates = true
+            let app = try? await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
+            while Date().timeIntervalSince(t0) < 4 {
+                if let f = NSWorkspace.shared.frontmostApplication, f.bundleURL?.standardizedFileURL == url.standardizedFileURL {
+                    // A new launch: wait until its window stops drawing, or keys get lost.
+                    let age = (app ?? f).launchDate.map { Date().timeIntervalSince($0) } ?? 0
+                    if before == nil || age < 1.0 { await settle(cap: 0.8) }
+                    Log.write(String(format: "open_app %@: frontmost in %.2fs (was running: %@)", n, Date().timeIntervalSince(t0), before == nil ? "no" : "yes"))
+                    return "\(f.localizedName ?? n) is open and frontmost."
                 }
-                try? await Task.sleep(nanoseconds: 15_000_000)
+                try? await Task.sleep(nanoseconds: 10_000_000)
             }
         }
+        // Unknown name: let the system find it.
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = ["-a", n]
@@ -297,9 +377,8 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         try p.run()
         while p.isRunning { try? await Task.sleep(nanoseconds: 20_000_000) }
         if p.terminationStatus != 0 { throw ToolFail("No app named \(n). Try Spotlight instead.") }
-        let key = n.lowercased().replacingOccurrences(of: ".app", with: "")
-        let t0 = Date()
-        while Date().timeIntervalSince(t0) < 4 {
+        let t1 = Date()
+        while Date().timeIntervalSince(t1) < 4 {
             if let f = NSWorkspace.shared.frontmostApplication,
                (f.localizedName?.lowercased() ?? "").contains(key) || (f.bundleURL?.lastPathComponent.lowercased() ?? "").contains(key) {
                 await settle(cap: 0.8)     // a new launch: wait until its window stops drawing, or keys get lost
@@ -308,6 +387,24 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         return "\(n) was launched but is not frontmost yet. Take a screenshot to check."
+    }
+
+    /// Opens a web address in the default browser (a new tab) and returns when the page has stopped drawing (at most 5 s).
+    func openURL(_ text: String) async throws -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: t), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http", url.host != nil else {
+            throw ToolFail("Give a full https:// address.")
+        }
+        note("Opening \(url.host ?? "link")")
+        magic?.say("↗︎  " + (url.host ?? "link"))
+        if dryRun { trace.append("url \(t)"); return "Opened \(url.host ?? t) (dry run)." }
+        let t0 = Date()
+        guard NSWorkspace.shared.open(url) else { throw ToolFail("The browser did not open this address.") }
+        lastInputAt = Date()
+        await settle(cap: 5, frames: 4, minTime: 0.5)
+        Log.write(String(format: "open_url %@: loaded in %.2fs", url.host ?? "", Date().timeIntervalSince(t0)))
+        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "the browser"
+        return "Opened in \(front). The page has loaded."
     }
 
     /// True when the active keyboard layout is US or ABC, so US key codes give the right characters.
@@ -438,16 +535,19 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         return data.base64EncodedString()
     }
 
-    /// Returns when two screen frames 70 ms apart look the same, or after cap seconds.
-    func settle(cap: Double) async {
+    /// Returns when `frames` screen frames in a row, 70 ms apart, look the same (and at least minTime has passed), or after cap seconds.
+    /// A page load needs more equal frames than an app window: a blank page between two loads also stands still.
+    func settle(cap: Double, frames: Int = 2, minTime: Double = 0) async {
         let t0 = Date()
         guard let f = try? await currentFilter() else { try? await sleep(min(cap, 0.3)); return }
         let c = SCStreamConfiguration(); c.width = 256; c.height = 160; c.showsCursor = false
         var prev: [UInt8]? = nil
+        var equal = 1
         while Date().timeIntervalSince(t0) < cap && !stopped {
             if let img = try? await SCScreenshotManager.captureImage(contentFilter: f, configuration: c) {
                 let t = Executor.thumb(img)
-                if let p = prev, Executor.same(p, t) { break }
+                if let p = prev, Executor.same(p, t) { equal += 1 } else { equal = 1 }
+                if equal >= frames && Date().timeIntervalSince(t0) >= minTime { break }
                 prev = t
             }
             try? await Task.sleep(nanoseconds: 70_000_000)

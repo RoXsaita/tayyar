@@ -3,7 +3,7 @@
 # Signed with the stable local identity, so macOS keeps the permissions across rebuilds.
 set -e
 cd "${0:A:h}"
-A=~/Library/Caches/tayyar-build/Tayyar.app; rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
+A="${TAYYAR_OUT:-$HOME/Library/Caches/tayyar-build}/Tayyar.app"; rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 swiftc -O -swift-version 5 Sources/*.swift -o "$A/Contents/MacOS/Tayyar"
 cat > "$A/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
