@@ -237,6 +237,9 @@ struct APIError: Error { let status: Int; let msg: String }
 
     /// The model ends a task inside its batch with a first line "DONE: reply". It does not count when the batch
     /// ends with a look (the model wants to see the result first).
+    /// A "DONE" line ends the task only when every action of the batch worked and the words did not change.
+    static func mayFinish(anyError: Bool, heardFinal: Bool, same: Bool) -> Bool { !anyError && heardFinal && same }
+
     static func doneReply(text: String, lastTool: String) -> String? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.uppercased().hasPrefix("DONE:"), !["screenshot", "zoom"].contains(lastTool) else { return nil }
@@ -339,8 +342,9 @@ struct APIError: Error { let status: Int; let msg: String }
                     let until = Date().addingTimeInterval(2.5)
                     while !heardFinal && Date() < until && !Task.isCancelled { await waitForSpeech(timeout: 0.25) }
                 }
-                if let reply = finishReply, !anyError, heardFinal, Agent.sameWords(heard, sent) {
+                if let reply = finishReply, Agent.mayFinish(anyError: anyError, heardFinal: heardFinal, same: Agent.sameWords(heard, sent)) {
                     sent = heard; sentFinal = true
+                    Log.write("reply: \(reply.prefix(120))")
                     // The model ended the task inside its batch: keep the history valid, skip the closing round.
                     messages.append(["role": "user", "content": round.results])
                     Log.write(String(format: "task done in %.1fs (finish), cost about $%.3f", Date().timeIntervalSince(utteranceStart), taskCost))
@@ -367,6 +371,7 @@ struct APIError: Error { let status: Int; let msg: String }
                     if !heardFinal { await waitForSpeech(timeout: 8) }
                     if let s = pendingSpeech() { messages.append(["role": "user", "content": [s]]); continue }
                 }
+                Log.write("reply: \(Agent.clean(round.text).prefix(120))")
                 Log.write(String(format: "task done in %.1fs, cost about $%.3f", Date().timeIntervalSince(utteranceStart), taskCost))
                 hud.show("✓ Done", round.text.isEmpty ? "Done." : Agent.clean(round.text), hideAfter: 6)
                 return

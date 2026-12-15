@@ -205,6 +205,10 @@ import Foundation
         check(Executor.calcFix("12*37=", frontBundle: "com.apple.calculator") == "12*37=" && Executor.calcFix("12*37", frontBundle: "com.google.Chrome") == "12*37"
               && Executor.calcFix("444", frontBundle: "com.apple.calculator") == "444", "no = where it does not belong")
 
+        check(Agent.mayFinish(anyError: false, heardFinal: true, same: true) && !Agent.mayFinish(anyError: true, heardFinal: true, same: true)
+              && !Agent.mayFinish(anyError: false, heardFinal: false, same: true) && !Agent.mayFinish(anyError: false, heardFinal: true, same: false),
+              "DONE counts only with no failed action and unchanged final words")
+
         // 7. Speech labels
         let s = makeAgent()
         s.newUtterance(); s.update("open text", final: false)
