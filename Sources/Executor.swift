@@ -199,6 +199,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         guard let e else { return }
         e.setIntegerValueField(.eventSourceUserData, value: MAGIC)
         if dryRun { trace.append("event \(e.type.rawValue)"); return }
+        if e.type != .keyDown && e.type != .keyUp && e.type != .flagsChanged { magic?.penEnabled(false) }   // never let the pen catch our clicks
         e.post(tap: .cghidEventTap)
         lastInputAt = Date()
     }

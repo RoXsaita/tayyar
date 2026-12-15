@@ -234,6 +234,7 @@ import QuartzCore
 
     /// While the user talks, they can draw on the screen with the mouse or trackpad to point at things.
     func penEnabled(_ on: Bool) {
+        guard on != view.penOn else { return }
         panel.ignoresMouseEvents = !on
         view.penOn = on
         if on { NSCursor.crosshair.push() } else if view.cursorPushed { NSCursor.pop() }
