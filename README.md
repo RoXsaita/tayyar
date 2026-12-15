@@ -19,13 +19,17 @@ A voice pilot for the Mac, built on Claude computer use. It copies the public be
 2. When the words stop changing for 0.6 s, it sends what it has to Claude with a screenshot, marked "still talking". Later words go in as updates beside the tool results.
 3. Claude (`claude-opus-5-5`, effort low) answers with `computer_toolset_20260801` actions. Each action runs as soon as its block arrives in the stream, so a batch starts before the reply ends.
 4. While you talk, it takes the first screenshot and warms the prompt cache.
+   - If you name an app ("open the calculator and ..."), the app opens it at once, before the model is asked.
+   - When the first clause is complete ("open my Gmail and ..."), the model starts on it. While you still talk, only opening an app or a page and looking can run; typing, clicks and keys wait for the full sentence. Setting `earlyKick: false` turns the clause start off.
+   - A Gmail draft does not use Gmail's compose link (that page never saves a draft). The app opens Gmail's own new-message window and types the recipient, subject and text; Gmail saves it as a draft. It never sends.
+   - The menu bar has a Model choice (Haiku 5.5, Sonnet 5.5, Opus 5.5). It is saved to the settings file.
 5. `confirm_risky_action` is a custom tool. The prompt tells Claude to call it before risky actions, and a shortcut check (cmd+return, cmd+shift+d, cmd+delete) adds the countdown if Claude forgets. This is a prompt-level guard, not a hard block on clicks.
 
 ## Files
 
 - `Sources/` Swift, one binary. `Agent.swift` (API loop, raw HTTP + SSE), `Executor.swift` (screenshots, mouse, keys), `Input.swift` (speech, hotkey, Esc watch), `HUD.swift`, `main.swift`, `SelfTest.swift`.
 - `./build.sh` builds `~/Library/Caches/tayyar-build/Tayyar.app`; `./build.sh install` copies it to `~/Applications`.
-- Settings: `~/.config/tayyar/config.json`, any of: `model`, `effort`, `locale` (`en-US`, `ar-SA`), `countdownSeconds`, `dryRun`, `glideMs`, `maxShotWidth`, `keepSessionSeconds`, `startAfterPauseMs`, `tapSilenceMs`, `fallbacks`, `showUpdates`.
+- Settings: `~/.config/tayyar/config.json`, any of: `model`, `effort`, `locale` (`en-US`, `ar-SA`), `countdownSeconds`, `dryRun`, `glideMs`, `maxShotWidth`, `keepSessionSeconds`, `startAfterPauseMs`, `tapSilenceMs`, `fallbacks`, `showUpdates`, `earlyKick`.
 - Credential: the `ant auth login` sign-in (brew install anthropics/tap/ant), token fetched at run time with `ant auth print-credentials --access-token`. A key line `ANTHROPIC_API_KEY=...` in `~/.config/capcutctl/secrets.env` wins if present. Never printed.
 - Log: `~/Library/Logs/Tayyar/tayyar.log` (timings, token use and cost per round; no screenshots, no key).
 
