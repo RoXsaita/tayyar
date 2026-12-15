@@ -222,6 +222,10 @@ import Foundation
               && Agent.firstClause("Go to YouTube, search for cats") == "Go to YouTube,", "first clause of a sentence")
         check(Agent.safeEarly(name: "open_app", input: ["name": "Notes"]) && Agent.safeEarly(name: "open_url", input: ["url": "https://play2048.co"])
               && !Agent.safeEarly(name: "open_url", input: ["url": "https://mail.google.com/mail/?view=cm&fs=1&su=Hi"])
+              && !Agent.safeEarly(name: "open_url", input: ["url": "  https://MAIL.google.com./mail/u/0/?fs=1&tf=cm\n"])
+              && !Agent.safeEarly(name: "open_url", input: ["url": "https://mail.google.com/mail/u/0/#inbox?compose=new"])
+              && !Agent.safeEarly(name: "open_url", input: ["url": "javascript:alert(1)"]) && !Agent.safeEarly(name: "open_url", input: ["url": "not a url"])
+              && Agent.safeEarly(name: "open_url", input: ["url": "https://mail.google.com/mail/u/0/"])
               && !Agent.safeEarly(name: "type", input: ["text": "hi"]) && !Agent.safeEarly(name: "left_click", input: [:]) && !Agent.safeEarly(name: "key", input: ["text": "cmd+w"]),
               "half a sentence: only opening and looking")
         do {

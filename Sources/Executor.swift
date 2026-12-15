@@ -395,9 +395,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
     /// Opens a web address in the default browser (a new tab) and returns when the page has stopped drawing (at most 5 s).
     func openURL(_ text: String) async throws -> String {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: t), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http", url.host != nil else {
-            throw ToolFail("Give a full https:// address.")
-        }
+        guard let url = Executor.webURL(text) else { throw ToolFail("Give a full https:// address.") }
         note("Opening \(url.host ?? "link")")
         magic?.say("↗︎  " + (url.host ?? "link"))
         if dryRun { trace.append("url \(t)"); return "Opened \(url.host ?? t) (dry run)." }
@@ -477,9 +475,24 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         return t as? String
     }
 
+    /// The one place that reads an address for open_url: trimmed, http or https only, with a host. Nil for anything else.
+    static func webURL(_ text: String) -> URL? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: t), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
+    /// True for any Gmail address that carries a query or a compose fragment. Such a link can open (and save) a message,
+    /// so it never runs on half a sentence.
+    static func gmailAction(_ url: URL) -> Bool {
+        guard let h = url.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")), h == "mail.google.com" || h.hasSuffix(".mail.google.com") else { return false }
+        return !(url.query ?? "").isEmpty || (url.fragment ?? "").lowercased().contains("compose")
+    }
+
     /// A Gmail link that opens a new message with fields filled in.
     static func gmailCompose(_ url: URL) -> Bool {
-        guard url.host?.lowercased() == "mail.google.com", let q = url.query?.lowercased() else { return false }
+        guard url.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) == "mail.google.com", let q = url.query?.lowercased() else { return false }
         return q.contains("view=cm") || (q.contains("fs=1") && (q.contains("su=") || q.contains("body=") || q.contains("to=")))
     }
 

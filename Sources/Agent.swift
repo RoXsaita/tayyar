@@ -206,7 +206,8 @@ struct EarlyRoundDropped: Error {}
     /// A Gmail compose link is not in the list, because it saves a draft.
     static func safeEarly(name: String, input: [String: Any]) -> Bool {
         if ["open_app", "screenshot", "zoom", "wait", "point_out"].contains(name) { return true }
-        if name == "open_url", let u = (input["url"] as? String).flatMap({ URL(string: $0) }) { return !Executor.gmailCompose(u) }
+        // Same reading of the address as open_url itself. Not a web address, or any Gmail link that can act: not safe.
+        if name == "open_url", let u = (input["url"] as? String).flatMap({ Executor.webURL($0) }) { return !Executor.gmailAction(u) }
         return false
     }
 
