@@ -43,3 +43,13 @@ Microphone, Speech Recognition, Screen Recording, Accessibility. The app is sign
 - Arabic speech is server-side (Apple), not on-device, so it is slower than English.
 - One display (the main one).
 - Each step waits for a model round trip (about 1-3 s). Skydive uses a dedicated real-time model; this uses the public API.
+
+## Magic layer (15 Dec)
+
+- Pointer: Tayyar's own arrow glides to each target with a spring, with a soft halo, and a label shows what it does (Click, ⌘T, ⌨ text).
+- Clicks: a ripple lands where the click lands, timed to the pointer's arrival. Double-click gives two rings.
+- Screen edge glow breathes while Tayyar drives.
+- Caption pill at the bottom: the orb follows your voice while listening, spins while working, drains as a ring during a countdown, and draws a tick when done.
+- Draw on the screen: while you talk, drag with the mouse or trackpad to circle what you mean. Claude sees your ink in its screenshot.
+- Claude can draw too: the `point_out` tool circles, underlines or points at something, with a short note. It fades after 8 s.
+- All animation runs in Core Animation and is never awaited, so it never delays an action. `--plain` turns it off in `--run`; `--magicdemo OUT.png` shows it without acting.

@@ -33,6 +33,8 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
     var mouseIsDown = false
     var trace: [String] = []       // dry-run record
     var onAction: ((String) -> Void)?
+    var magic: Magic?                 // the visual layer; never awaited, so it never slows an action
+    var lastTravel: CFTimeInterval = 0
     let src = CGEventSource(stateID: .hidSystemState)
 
     init(cfg: Config) {
@@ -65,6 +67,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             let button: CGMouseButton = name == "right_click" ? .right : name == "middle_click" ? .center : .left
             let count = name == "double_click" ? 2 : name == "triple_click" ? 3 : 1
             note(name == "right_click" ? "Right-click" : count == 2 ? "Double-click" : "Click")
+            magic?.say(name == "right_click" ? "Right-click" : count == 2 ? "Double-click" : count == 3 ? "Triple-click" : "Click")
             await click(at: p, button: button, count: count, flags: mods)
             return .text("OK")
         case "left_click_drag":
@@ -95,6 +98,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             guard let dir = input["scroll_direction"] as? String else { throw ToolFail("scroll needs scroll_direction.") }
             let amount = Int32(max(1, min(50, num(input["scroll_amount"] ?? 3) ?? 3)))
             note("Scroll \(dir)")
+            magic?.say("Scroll " + (["up": "↑", "down": "↓", "left": "←", "right": "→"][dir] ?? dir))
             if let p { await moveTo(p, dragging: false) }
             var dy: Int32 = 0, dx: Int32 = 0
             switch dir {
@@ -111,6 +115,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         case "type":
             guard let t = input["text"] as? String else { throw ToolFail("type needs text.") }
             note("Typing “\(t.prefix(40))”")
+            magic?.say("⌨︎  " + String(t.prefix(60)))
             await typeText(t)
             return .text("OK")
         case "key":
@@ -119,6 +124,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             }
             let n = Int(max(1, min(100, num(input["repeat"] ?? 1) ?? 1)))
             note("Key \(t)")
+            magic?.say(prettyKeys(t) + (n > 1 ? "  ×\(n)" : ""))
             for _ in 0..<n { await press(combo) }
             return .text("OK")
         case "hold_key":
@@ -205,6 +211,8 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
     }
 
     func moveTo(_ p: CGPoint, dragging: Bool, minSteps: Int = 1) async {
+        magic?.penEnabled(false)                  // the overlay must not catch our own clicks
+        lastTravel = magic?.glide(to: p) ?? 0
         let start = cursor()
         let steps = max(minSteps, glideMs > 0 ? Int(glideMs / 8) : 1)
         for i in 1...steps {
@@ -219,6 +227,8 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
     func click(at p: CGPoint?, button: CGMouseButton, count: Int, flags: CGEventFlags) async {
         if let p { await moveTo(p, dragging: false) }
         let loc = cursor()
+        if p == nil { magic?.penEnabled(false); lastTravel = magic?.glide(to: loc) ?? 0 }
+        magic?.ripple(at: loc, count: count, delay: lastTravel)
         let (down, up): (CGEventType, CGEventType) =
             button == .left ? (.leftMouseDown, .leftMouseUp) :
             button == .right ? (.rightMouseDown, .rightMouseUp) : (.otherMouseDown, .otherMouseUp)
@@ -417,6 +427,9 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
                 if Executor.same(prev, t) { break }
                 prev = t
             }
+        }
+        if let m = magic, !m.strokes.isEmpty {
+            img = drawInk(m.strokes, on: img, region: region ?? CGRect(origin: .zero, size: screen.size))
         }
         guard let data = NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.6]) else {
             throw ToolFail("Could not encode the screenshot.")

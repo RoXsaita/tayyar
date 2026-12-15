@@ -18,6 +18,7 @@ import Speech
     var lastEsc = Date.distantPast
     var lastText = ""
     var lastChange = Date()
+    var magic: Magic!
     var pauseTimer: Timer?
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -25,8 +26,12 @@ import Speech
         exec = Executor(cfg: cfg)
         agent = Agent(cfg: cfg, exec: exec, hud: hud)
         exec.onAction = { [weak self] s in self?.hud.show("◆ \(s)", self?.agent.heard ?? "") }
+        magic = Magic()
+        exec.magic = magic
+        hud.countdownSeconds = cfg.countdownSeconds
         listener = Listener(locale: cfg.locale)
         listener.onText = { [weak self] t, final in self?.heard(t, final: final) }
+        listener.onLevel = { [weak self] v in self?.hud.level(v) }
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "Tayyar")
@@ -106,6 +111,7 @@ import Speech
         guard listening else { return }
         if agent.running { stopListening(); return }
         listener.cancel(); listening = false; pauseTimer?.invalidate()
+        magic.penEnabled(false)
         Log.write("listen cancel: chord")
         hud.hide()
     }
@@ -128,6 +134,8 @@ import Speech
             hud.show("✕ Microphone", (error as? ToolFail)?.msg ?? error.localizedDescription, hideAfter: 4); return
         }
         agent.newUtterance()                 // screenshot + warm-up after the mic runs
+        magic.clearInk()
+        magic.penEnabled(true)               // while you talk, you can draw on the screen to point
         listening = true
         Log.write("listen start")
         hud.show("● Listening", "")
@@ -139,6 +147,7 @@ import Speech
 
     func stopListening() {
         guard listening else { return }
+        magic.penEnabled(false)
         listening = false
         pauseTimer?.invalidate()
         Log.write("listen stop")
@@ -161,6 +170,7 @@ import Speech
         if !agent.running || final { hud.show(final ? "◆ Working" : "● Listening", t) }
         if final {
             listening = false; pauseTimer?.invalidate()
+            magic.penEnabled(false)
             Log.write("final speech: \(t.count) chars after \(String(format: "%.2f", Date().timeIntervalSince(pressAt)))s")
             if t.isEmpty { hud.hide() } else { agent.kick() }
         }
@@ -170,6 +180,7 @@ import Speech
         if agent.countdownActive { agent.countdownStopped = true; return }
         if Date().timeIntervalSince(lastEsc) < 0.7 {
             listener.cancel(); listening = false; pauseTimer?.invalidate()
+            magic.penEnabled(false)
             agent.stopAll()
             lastEsc = .distantPast
         } else {
@@ -194,6 +205,8 @@ if args.count > 1 {
             if let i = args.firstIndex(of: "--model"), i + 1 < args.count { cfg.model = args[i + 1] }
             let hud = HUD()
             let ex = Executor(cfg: cfg)
+            if !args.contains("--plain") { ex.magic = Magic() }
+            hud.countdownSeconds = cfg.countdownSeconds
             let ag = Agent(cfg: cfg, exec: ex, hud: hud)
             if let i = args.firstIndex(of: "--max"), i + 1 < args.count, let n = Int(args[i + 1]) { ag.maxRounds = n }
             ex.onAction = { s in hud.show("◆ \(s)", args[2]) }
@@ -208,6 +221,28 @@ if args.count > 1 {
             ag.running = true
             await ag.runTask()
             try? await Task.sleep(nanoseconds: 2_000_000_000)
+        case "--magicdemo":
+            // Visual check of the overlay only: no clicks, no keys, no API.
+            let hud = HUD(); let m = Magic()
+            hud.show("● Listening", "Open the calculator and work out")
+            for i in 0..<12 { hud.level(Float(i % 4) / 3); try? await Task.sleep(nanoseconds: 80_000_000) }
+            m.working(true)
+            hud.show("◆ Opening Calculator", "Open the calculator and work out 12 times 37")
+            let t = m.glide(to: CGPoint(x: 700, y: 420)); m.ripple(at: CGPoint(x: 700, y: 420), delay: t)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            m.say("⌨︎  12*37=")
+            m.mark(.circle, rect: CGRect(x: 900, y: 300, width: 220, height: 60), text: "Settings are here")
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            let out = args.count > 2 ? args[2] : "/tmp/magic.png"
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", out]
+            try? p.run(); p.waitUntilExit()
+            hud.show("▲ Sending in 3", "Send the email to Andrew"); try? await Task.sleep(nanoseconds: 400_000_000)
+            let p2 = Process(); p2.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p2.arguments = ["-x", out.replacingOccurrences(of: ".png", with: "-2.png")]
+            try? p2.run(); p2.waitUntilExit()
+            m.working(false); hud.show("✓ Done", "12 times 37 is 444.", hideAfter: 1)
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            let p3 = Process(); p3.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p3.arguments = ["-x", out.replacingOccurrences(of: ".png", with: "-3.png")]
+            try? p3.run(); p3.waitUntilExit()
         case "--locales":
             for id in ["en-US", "en-GB", "ar-SA", "ar-AE", "ar-JO", "ar"] {
                 let r = SFSpeechRecognizer(locale: Locale(identifier: id))

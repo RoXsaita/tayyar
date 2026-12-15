@@ -100,3 +100,12 @@ func isRiskyCombo(_ c: KeyCombo) -> Bool {
     default: return false
     }
 }
+
+/// "cmd+shift+t" -> "⌘⇧T", for the label next to the arrow.
+func prettyKeys(_ t: String) -> String {
+    let sym = ["cmd": "⌘", "command": "⌘", "super": "⌘", "meta": "⌘", "ctrl": "⌃", "control": "⌃", "alt": "⌥", "option": "⌥",
+               "opt": "⌥", "shift": "⇧", "fn": "fn ", "return": "↩", "enter": "↩", "tab": "⇥", "escape": "esc", "esc": "esc",
+               "space": "space", "backspace": "⌫", "delete": "⌫", "left": "←", "right": "→", "up": "↑", "down": "↓",
+               "arrowleft": "←", "arrowright": "→", "arrowup": "↑", "arrowdown": "↓"]
+    return t.split(separator: "+").map { p in sym[p.lowercased()] ?? p.uppercased() }.joined()
+}

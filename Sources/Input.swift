@@ -9,6 +9,7 @@ final class Listener {
     let engine = AVAudioEngine()
     var request: SFSpeechAudioBufferRecognitionRequest?
     var task: SFSpeechRecognitionTask?
+    var onLevel: ((Float) -> Void)?
     var onText: ((String, Bool) -> Void)?    // (text, isFinal), always on the main thread
     var lastText = ""
     var finished = false
@@ -33,7 +34,18 @@ final class Listener {
         let fmt = input.outputFormat(forBus: 0)
         guard fmt.sampleRate > 0, fmt.channelCount > 0 else { throw ToolFail("No microphone input found.") }
         input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.request?.append(buf) }
+        var lastLevel = Date.distantPast
+        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in
+            self?.request?.append(buf)
+            // Voice level for the orb, about 25 times a second.
+            guard Date().timeIntervalSince(lastLevel) > 0.04, let ch = buf.floatChannelData?[0], buf.frameLength > 0 else { return }
+            lastLevel = Date()
+            var sum: Float = 0
+            for i in 0..<Int(buf.frameLength) { sum += ch[i] * ch[i] }
+            let rms = sqrt(sum / Float(buf.frameLength))
+            let v = min(1, max(0, (20 * log10(max(rms, 1e-5)) + 50) / 40))     // -50 dB..-10 dB -> 0..1
+            DispatchQueue.main.async { self?.onLevel?(v) }
+        }
         engine.prepare()
         try engine.start()
         task = rec.recognitionTask(with: req) { [weak self] result, error in
