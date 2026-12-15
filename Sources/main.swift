@@ -215,7 +215,14 @@ if args.count > 1 {
             esc.onEsc = { if ag.countdownActive { ag.countdownStopped = true } else if Date().timeIntervalSince(last) < 0.7 { ag.stopAll() } else { last = Date() } }
             ag.newUtterance()
             // Speaking a sentence takes about 3 s; the warm-up runs in that time. The timer then starts when the words are final.
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            // The caption shows the words arriving, as if spoken (for demos).
+            let words = args[2].split(separator: " ").map(String.init)
+            let step = UInt64(2_700_000_000 / max(1, words.count))
+            for i in 1...max(1, words.count) {
+                hud.show("● Listening", words.prefix(i).joined(separator: " "))
+                for j in 0..<3 { hud.level(Float((i + j) % 4) / 3 * 0.9); try? await Task.sleep(nanoseconds: step / 3) }
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
             ag.utteranceStart = Date()
             ag.update(args[2], final: true)
             ag.running = true
