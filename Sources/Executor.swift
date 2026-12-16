@@ -144,7 +144,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
                     if combos.count > 1 && !dryRun { try? await Task.sleep(nanoseconds: 10_000_000) }   // 22 ms a key in a sequence
                 }
             }
-            if combos.count * n > 1 { Log.write("keys sent: \(combos.count * n)") }
+            if combos.count * n > 1 { Log.write("keys sent: \(combos.count * n) (\(combos.count) x \(n))") }
             // The count stops the model from sending the same keys again when the screen looks the same.
             return .text(combos.count * n > 1 ? "Pressed \(combos.count * n) keys. All of them were sent." : "OK")
         case "hold_key":
@@ -183,7 +183,12 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
     }
 
     func point(_ input: [String: Any], _ key: String) throws -> CGPoint? {
-        guard let a = input[key] else { return nil }
+        guard var a = input[key] else { return nil }
+        // Sonnet sometimes sends the point as text ("[640, 400]" or "640, 400").
+        if let t = a as? String {
+            let nums = t.split(whereSeparator: { !"0123456789.".contains($0) }).compactMap { Double($0) }
+            if nums.count == 2 { a = nums }
+        }
         guard let arr = a as? [Any], arr.count == 2, let x = num(arr[0]), let y = num(arr[1]) else {
             throw ToolFail("\(key) must be [x, y].")
         }

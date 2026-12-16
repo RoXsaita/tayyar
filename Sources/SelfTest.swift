@@ -276,6 +276,11 @@ import Foundation
             check(ag.factLine().contains("The user speaks Arabic now."), "facts line names Arabic")
         }
 
+        do {
+            let pt = try? makeAgent().exec.point(["coordinate": "[640, 400]"], "coordinate")
+            check(pt?.x == 640 && pt?.y == 400, "a point sent as text is read")
+        }
+
         // 7. Speech labels
         let s = makeAgent()
         s.newUtterance(); s.update("open text", final: false)

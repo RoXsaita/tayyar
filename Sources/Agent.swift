@@ -356,7 +356,10 @@ struct EarlyRoundDropped: Error {}
         guard !heard.isEmpty, heard != sent || heardFinal != sentFinal else { return nil }
         let state = heardFinal ? "finished talking" : "still talking"
         let label = sent.isEmpty ? "User speech (\(state))" : "Speech update, full words so far (\(state))"
+        // Same words, only the talking ended: say so, or the model reads the update as a second request.
+        let onlyEnded = !sent.isEmpty && heardFinal && Agent.sameWords(heard, sent)
         sent = heard; sentFinal = heardFinal
+        if onlyEnded { return ["type": "text", "text": "[The user finished talking. The words did not change; this is not a new request. Go on.]"] }
         return ["type": "text", "text": "[\(label)]: \(heard)"]
     }
 
