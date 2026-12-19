@@ -128,14 +128,15 @@ final class HotKey {
     }
 }
 
-/// Watches the real keyboard (listen only): Esc, the right Option key, and any other key press.
+/// Watches the real keyboard (listen only): Esc, the talk key (right Option by default), and any other key press.
 /// Ignores keys this app posts.
 final class EscWatch {
     var onEsc: (() -> Void)?
-    var onRightOption: ((Bool) -> Void)?   // true = pressed
+    var onTalkKey: ((Bool) -> Void)?   // true = pressed
+    var talk = TalkKey("right-option")!
     var onOtherKey: (() -> Void)?
     var tap: CFMachPort?
-    var rightOptionDown = false
+    var talkDown = false
 
     func start() -> Bool {
         if tap != nil { return true }
@@ -153,11 +154,11 @@ final class EscWatch {
                 || event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(ProcessInfo.processInfo.processIdentifier)
             if mine { return Unmanaged.passUnretained(event) }
             let code = event.getIntegerValueField(.keyboardEventKeycode)
-            if type == .flagsChanged && code == 61 {
-                let down = event.flags.contains(.maskAlternate)
-                if down != w.rightOptionDown {
-                    w.rightOptionDown = down
-                    DispatchQueue.main.async { w.onRightOption?(down) }
+            if type == .flagsChanged && code == w.talk.code {
+                let down = event.flags.rawValue & w.talk.deviceMask != 0
+                if down != w.talkDown {
+                    w.talkDown = down
+                    DispatchQueue.main.async { w.onTalkKey?(down) }
                 }
             } else if type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
                 if code == 53 { DispatchQueue.main.async { w.onEsc?() } }

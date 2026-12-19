@@ -16,6 +16,8 @@ struct Config {
     var tapSilenceMs = 1400.0       // tap mode: stop listening after this much silence
     var fallbacks = true            // server-side refusal fallback
     var showUpdates = true          // progress notes in the overlay
+    var talkKey = "right-option"    // hold-to-talk key: right-option | right-shift | right-command | fn
+    var talkArmMs = 0.0             // the key must be held this long, alone, before listening starts (stops typing from starting it)
 
     static var dir: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/tayyar") }
 
@@ -38,6 +40,8 @@ struct Config {
         if let v = d["tapSilenceMs"] as? Double { c.tapSilenceMs = v }
         if let v = d["fallbacks"] as? Bool { c.fallbacks = v }
         if let v = d["showUpdates"] as? Bool { c.showUpdates = v }
+        if let v = d["talkKey"] as? String, TalkKey(v) != nil { c.talkKey = v }
+        if let v = d["talkArmMs"] as? Double { c.talkArmMs = max(0, min(v, 600)) }
         return c
     }
 }
@@ -144,5 +148,19 @@ final class Auth {
         guard let t = token else { return false }
         req.setValue("Bearer " + t, forHTTPHeaderField: "authorization")
         return true
+    }
+}
+
+/// The modifier key that starts talking. Device flag bits tell the left and right keys apart.
+struct TalkKey {
+    let code: Int64, deviceMask: UInt64, label: String
+    init?(_ name: String) {
+        switch name {
+        case "right-option":  code = 61; deviceMask = 0x40;     label = "right ⌥"
+        case "right-shift":   code = 60; deviceMask = 0x04;     label = "right ⇧"
+        case "right-command": code = 54; deviceMask = 0x10;     label = "right ⌘"
+        case "fn":            code = 63; deviceMask = 0x800000; label = "fn"
+        default: return nil
+        }
     }
 }

@@ -36,7 +36,7 @@ import Speech
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "Tayyar")
         let menu = NSMenu()
-        menu.addItem(withTitle: "Tayyar: hold or tap the right ⌥ key to talk", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "Tayyar: hold or tap the \(talkLabel) key to talk", action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "Backup: ⌃⌥⌘Space", action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "Esc Esc stops it", action: nil, keyEquivalent: "")
         menu.addItem(.separator())
@@ -63,19 +63,20 @@ import Speech
         hotkey.onUp = { [weak self] in self?.hotUp() }
         let hk = hotkey.register()
         askPermissions()
+        esc.talk = TalkKey(cfg.talkKey) ?? TalkKey("right-option")!
         let tapOK = esc.start()
         esc.onEsc = { [weak self] in self?.escPressed() }
-        esc.onRightOption = { [weak self] down in self?.rightOption(down) }
-        esc.onOtherKey = { [weak self] in guard let self else { return }; self.chord = true; if self.esc.rightOptionDown { self.cancelChord() } }
+        esc.onTalkKey = { [weak self] down in self?.talkKey(down) }
+        esc.onOtherKey = { [weak self] in guard let self else { return }; self.chord = true; self.armTimer?.invalidate(); if self.esc.talkDown { self.cancelChord() } }
         agent.canAct = { [weak self] in
             guard let self else { return (false, "") }
             if !AXIsProcessTrusted() { return (false, "Allow Accessibility for Tayyar in System Settings, Privacy.") }
             if self.esc.tap == nil && !self.esc.start() { return (false, "The Esc stop key cannot start. Allow Accessibility or Input Monitoring for Tayyar.") }
             return (true, "")
         }
-        Log.write("launch model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) onDevice=\(listener.onDevice) hotkey=\(hk) escTap=\(tapOK) auth=\(agent.auth.kind) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) shot=\(exec.shotW)x\(exec.shotH)")
+        Log.write("launch model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) onDevice=\(listener.onDevice) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) arm=\(Int(cfg.talkArmMs)) auth=\(agent.auth.kind) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) shot=\(exec.shotW)x\(exec.shotH)")
         agent.auth.refreshInBackground()
-        hud.show("✈︎ Tayyar is ready", !agent.hasCredential ? "Not signed in to the Claude API yet" : "Hold or tap the right ⌥ key and talk", hideAfter: 3)
+        hud.show("✈︎ Tayyar is ready", !agent.hasCredential ? "Not signed in to the Claude API yet" : "Hold or tap the \(talkLabel) key and talk", hideAfter: 3)
     }
 
     func askPermissions() {
@@ -111,22 +112,37 @@ import Speech
 
     // MARK: talk
 
-    // Right Option: hold to talk, or tap to start and stop on silence. Ignored when used with another key.
+    // Talk key (right Option by default, "talkKey" in config.json): hold to talk, or tap to start and stop on silence.
+    // Ignored when used with another key.
     var chord = false
+    var armTimer: Timer?
+    var talkLabel: String { TalkKey(cfg.talkKey)?.label ?? "right ⌥" }
     var roptAt = Date()
     var roptHolding = false
 
     var roptStopTap = false
 
-    /// The mic starts at once on key down, so the first word is never clipped. A chord (right Option + another key) cancels it.
-    func rightOption(_ down: Bool) {
+    /// The mic starts on key down (after talkArmMs, if set), so the first word is not clipped. A chord (talk key + another key) cancels it.
+    func talkKey(_ down: Bool) {
         if down {
             chord = false; roptAt = Date()
             if listening && tapMode { roptStopTap = true; return }
             roptStopTap = false
             pressAt = Date(); tapMode = false
-            startListening()
+            armTimer?.invalidate()
+            if cfg.talkArmMs <= 0 { startListening(); return }
+            armTimer = Timer.scheduledTimer(withTimeInterval: cfg.talkArmMs / 1000, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.esc.talkDown, !self.chord, !self.listening else { return }
+                    self.startListening()
+                }
+            }
         } else {
+            if let t = armTimer, t.isValid {        // let go before the arm time: a tap, unless it was a chord
+                t.invalidate()
+                if !chord && Date().timeIntervalSince(roptAt) < 0.3 { startListening(); tapMode = true }
+                return
+            }
             if roptStopTap { roptStopTap = false; stopListening(); return }
             if chord { cancelChord(); return }
             if Date().timeIntervalSince(roptAt) < 0.3 { tapMode = true } else { stopListening() }
