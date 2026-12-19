@@ -4,7 +4,7 @@ A voice pilot for the Mac, built on Claude computer use. It copies the public be
 
 ## Use
 
-- **Talk:** hold the right Shift key and speak, then let go. Or tap it once, speak, and stop talking (it stops after 1.4 s of quiet). The key must be held 0.2 s alone, so typing a capital never starts it. Backup key: Control + Option + Command + Space. Set by `talkKey` (right-shift, right-option, right-command, fn) and `talkArmMs` in `~/.config/tayyar/config.json`; the code default is right-option. Right Option and Right Command are taken by Claude desktop's Quick write (dictate on Right Command, hold keys on Right Option), and Control + Option + Space switches the keyboard language.
+- **Talk:** hold the right Shift key and speak, then let go. Or tap it once, speak, and stop talking (it stops after 1.4 s of quiet). The key must be held 0.2 s alone, so typing a capital never starts it. Backup key: Control + Option + Command + Space. Set by `talkKey` (right-shift, right-option, right-command, fn) and `talkArmMs` in `~/.config/tayyar/config.json`; the code default is right-option. Right Command is Claude desktop's dictate key, and Right Option is likely a Claude Quick write hold key (its default) and is half of Claude Quick Entry's double-tap Option, and Control + Option + Space switches the keyboard language.
 - **Steer:** press the hotkey again while it works, or within 2 minutes after, and say the next thing. It continues the same task.
 - **Stop:** press Esc twice. During a countdown, one Esc is enough.
 - It does not act until Accessibility is allowed and the Esc watcher runs.
