@@ -249,7 +249,7 @@ extension CALayer {
         let from = newest ? max(0, p.lines - maxLines) : 0
         let vis = min(maxLines, p.lines)
         text = t
-        if fresh { for s in shown { s.layer.removeFromSuperlayer() }; shown = []; still { block.opacity = 0 } }
+        if fresh { still { for s in shown { s.layer.removeFromSuperlayer() }; block.opacity = 0 }; shown = [] }
         still { layer.contentsScale = Brand.scale }
         let edge = width
         var fresher = 0
@@ -285,7 +285,7 @@ extension CALayer {
         }
         while shown.count > p.pieces.count { shown.removeLast().layer.fadeAway(0.1) }
         if highlight, let b = p.pieces.last {
-            let r = CGRect(x: (rtl ? edge + b.x : b.x) - 7, y: CGFloat(b.line) * h + 2, width: b.w + 14, height: h - 4)
+            let r = CGRect(x: (rtl ? edge + b.x : b.x) - 5, y: CGFloat(b.line) * h + 2, width: b.w + 10, height: h - 4)
             // It slides along a line, and jumps to a new line.
             if block.opacity < 0.5 || abs(block.position.y - r.midY) > 2 {
                 still { block.position = CGPoint(x: r.midX, y: r.midY); block.bounds.size = r.size }

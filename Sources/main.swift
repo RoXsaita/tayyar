@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Carbon
 import SwiftUI
 
 @MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -170,10 +171,13 @@ import SwiftUI
         hud.take(t)
         brain.final(t)
     }
+    /// A password field has the keys. Then a tap is only a Shift for a capital letter, and no letter may come to Tayyar.
+    var secure: Bool { IsSecureEventInputEnabled() }
+
     /// A tap on the talk key: talk, or start to type. While a task runs the keys belong to the task, so then you only talk.
     func tapped() {
         tapMode = true
-        guard listening, !brain.running else { return }
+        guard listening, !brain.running, !secure else { return }
         hud.canType = true; if lastText.isEmpty { hud.listen("") }
         firstKey.arm { [weak self] c in
             guard let self, self.listening else { return }
@@ -223,12 +227,12 @@ import SwiftUI
         } else {
             if let t = armTimer, t.isValid {              // let go before the arm time: a tap, unless it was a chord
                 t.invalidate()
-                if !chord && Date().timeIntervalSince(keyAt) < 0.3 { startListening(warm: false); tapped() }
+                if !chord && !secure && Date().timeIntervalSince(keyAt) < 0.3 { startListening(warm: false); tapped() }
                 return
             }
             if stopTap { stopTap = false; stopListening(); return }
             if chord { cancelChord(); return }
-            if Date().timeIntervalSince(keyAt) < 0.3 { tapped() } else { stopListening() }
+            if Date().timeIntervalSince(keyAt) < 0.3 { if secure { cancelChord() } else { tapped() } } else { stopListening() }
         }
     }
 
@@ -248,7 +252,7 @@ import SwiftUI
     }
     func hotUp() {
         guard listening else { return }
-        if Date().timeIntervalSince(pressAt) < 0.35 { tapped() } else { stopListening() }
+        if Date().timeIntervalSince(pressAt) < 0.35 { if secure { cancelChord() } else { tapped() } } else { stopListening() }
     }
 
     func startListening(warm: Bool = true) {
