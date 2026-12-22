@@ -82,6 +82,20 @@ struct Snapshot {
             }
             truncated = true
         }
+        // A browser with many tabs: the open tab and its neighbours are enough; find reaches the others.
+        let tabs = els.indices.filter { els[$0].role == "tab" }
+        if tabs.count > 24 {
+            let at = tabs.firstIndex { els[$0].state.contains("selected") } ?? 0
+            let keep = Set(tabs[max(0, min(at - 12, tabs.count - 24))..<min(tabs.count, max(24, at + 12))])
+            let cut = Set(tabs).subtracting(keep)
+            els = els.enumerated().filter { !cut.contains($0.offset) }.map(\.element); truncated = true
+        }
+        for cut in [80, 48] where size() > limit * 3 / 2 {
+            els = els.map { e in
+                guard e.interactive, e.label.count > cut else { return e }
+                return El(id: e.id, ax: e.ax, role: e.role, label: String(e.label.prefix(cut)) + "…", value: String(e.value.prefix(120)), frame: e.frame, state: e.state, secure: e.secure, interactive: true)
+            }
+        }
         var over = size() - limit
         guard over > 0 else { return }
         // Plain text nearest to the middle of the list goes first: the ends hold titles and the newest lines.
@@ -227,8 +241,8 @@ final class ScreenReader {
 
     // MARK: snapshot
 
-    func snapshot(budget: Double = 0.35, cap: Int = 650) async -> Snapshot {
-        let front = await MainActor.run { NSWorkspace.shared.frontmostApplication }
+    func snapshot(budget: Double = 0.35, cap: Int = 650, of app: NSRunningApplication? = nil) async -> Snapshot {
+        let front = await MainActor.run { app ?? NSWorkspace.shared.frontmostApplication }
         let regular = await MainActor.run { NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isHidden } }
         return await withCheckedContinuation { c in
             queue.async { c.resume(returning: self.read(front, regular, budget: budget, cap: cap)) }

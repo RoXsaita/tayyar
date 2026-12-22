@@ -359,6 +359,14 @@ if args.count > 1, args[1].hasPrefix("--") {
                 print("\(s.app): \(s.els.count) things, \(s.meaningful) with a name, \(s.below) out of view, cut=\(s.truncated) loading=\(s.loading), \(s.ms) ms, \(s.listing.count) characters")
                 try? await Task.sleep(nanoseconds: 300_000_000)
             }
+            if args.contains("--all") {        // every open app, in the background: nothing moves on the screen
+                for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular { r.wake(a) }
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular {
+                    let s = await r.snapshot(of: a)
+                    print("  \(a.localizedName ?? "?"): \(s.els.count) things, \(s.els.filter(\.interactive).count) to press, \(s.below) out of view, cut=\(s.truncated), \(s.ms) ms, \(s.listing.count) characters  " + Dictionary(grouping: s.els, by: \.role).map { "\($0.key) \($0.value.count)" }.sorted().joined(separator: ", "))
+                }
+            }
             if args.contains("--list") { print(await r.snapshot().listing) }
         case "--window":
             // The settings window as a picture, off the screen.
