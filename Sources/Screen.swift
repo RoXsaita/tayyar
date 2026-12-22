@@ -270,15 +270,21 @@ final class ScreenReader {
     static let listRoles: Set<String> = ["AXTable", "AXOutline", "AXList", "AXBrowser", "AXContentList"]
 
     /// Text from apps and pages cannot open or close the app's own [screen] and [text] marks.
+    /// Invisible characters inside a mark do not hide it.
     static func neutral(_ s: String) -> String {
-        s.replacingOccurrences(of: #"\[(\s*/?\s*(?:screen|text))"#, with: "($1", options: [.regularExpression, .caseInsensitive])
+        s.replacingOccurrences(of: markPattern, with: "($1", options: [.regularExpression, .caseInsensitive])
     }
+    private static let markPattern: String = {
+        let gap = #"[\s\p{Cf}\x{FFFC}]*"#
+        func spaced(_ w: String) -> String { w.map { String($0) }.joined(separator: gap) }
+        return #"\[("# + gap + "/?" + gap + "(?:" + spaced("screen") + "|" + spaced("text") + "))"
+    }()
 
     static func clean(_ s: String, _ max: Int) -> String {
-        var t = neutral(String(s.prefix(4000))).replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\"", with: "'")
+        var t = String(s.prefix(4000)).replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\"", with: "'")
             .replacingOccurrences(of: "\u{200e}", with: "").replacingOccurrences(of: "\u{200f}", with: "").replacingOccurrences(of: "\u{fffc}", with: "")
         while t.contains("  ") { t = t.replacingOccurrences(of: "  ", with: " ") }
-        t = t.trimmingCharacters(in: .whitespaces)
+        t = neutral(t).trimmingCharacters(in: .whitespaces)       // last, on the text as the model sees it
         return t.count > max ? String(t.prefix(max)) + "…" : t
     }
 
