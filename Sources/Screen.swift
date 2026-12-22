@@ -385,7 +385,7 @@ final class ScreenReader {
             if n.selected && !state.contains("selected") { state.append("selected") }
             if !n.enabled { state.append("disabled") }
             // A row or a button with no text at all still shows if it has a size; the model can use its place.
-            if hasFrame, !(row && label.isEmpty), n.frame.width >= 3, n.frame.height >= 3, !(label.isEmpty && !isText && !["checkbox", "radio", "switch", "slider"].contains(role) && n.frame.width < 8) {
+            if hasFrame, !(row && (label.isEmpty || parent.contains(label.replacingOccurrences(of: "…", with: "")))), n.frame.width >= 3, n.frame.height >= 3, !(label.isEmpty && !isText && !["checkbox", "radio", "switch", "slider"].contains(role) && n.frame.width < 8) {
                 w.els.append(El(id: id(for: el), ax: el, role: role, label: label, value: value, frame: n.frame.intersection(clipNow).isNull ? n.frame : n.frame.intersection(clipNow),
                                 state: state, secure: secure, interactive: true))
             }
