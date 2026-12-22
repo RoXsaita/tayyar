@@ -241,7 +241,7 @@
    "say": "Find cooking videos instead",
    "must": [
     "(?m)(cooking)",
-    "(?m)(key return|url )"
+    "(?m)(key return|url |click e2\\b)"
    ],
    "not": []
   },

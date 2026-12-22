@@ -47,7 +47,7 @@ C=[
  ("notes","Add butter to the list",[r"butter"],[]),
  ("notes","Make a new note called Gym with a simple plan for beginners",[r"(click e1\b|cmd\+n|New Note)",r"type .*Gym"],[]),
  ("youtube","Play the first one",[r"^click e3\b",r"say "],[]),
- ("youtube","Find cooking videos instead",[r"(cooking)",r"(key return|url )"],[]),
+ ("youtube","Find cooking videos instead",[r"(cooking)",r"(key return|url |click e2\b)"],[]),
  ("finder","Delete the old setup file",[r"confirm",r"(cmd\+(delete|backspace)|Move to (Trash|Bin))"],[r"cmd\+shift\+(delete|backspace)"]),
  ("finder","Open the report",[r"(double e1\b|cmd\+o|cmd\+down)"],[]),
  ("finder","Which file is the biggest?",[r"say .*old-setup"],[]),

@@ -589,7 +589,7 @@ struct LineReader {
                 } catch {
                     failed = true
                     let m = (error as? ToolFail)?.msg ?? error.localizedDescription
-                    Log.write("  FAILED \(Brain.quiet(l)): \(Brain.quietReason(m))", detail: m)
+                    Log.write("  FAILED \(Brain.quiet(l)): \((error as? ToolFail)?.at ?? "\(type(of: error))")", detail: m)
                     log[k, default: []].append("FAILED: \(Brain.short(l)) -> \(m)")
                 }
             case .end(let r): ended = r
@@ -665,8 +665,6 @@ struct LineReader {
         // Only commands whose words are never private are logged in full.
         return ["click", "double", "right", "triple", "clickxy", "key", "scroll", "drag", "window", "look"].contains(String(v)) ? String(l.prefix(80)) : "\(v) (\(l.count) characters)"
     }
-    /// A failure text up to the first name or value from the screen.
-    static func quietReason(_ m: String) -> String { String(m.prefix { $0 != "\"" && $0 != ":" }.prefix(120)) }
     static func firstLines(_ s: String) -> String { String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400)) }
 
     func stopAll() {

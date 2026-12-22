@@ -26,7 +26,7 @@ A voice pilot for the Mac. You hold a key and talk; it reads the front window, p
 - It never presses pay or buy buttons, and never types in password fields (also checked with the system's secure input state).
 - A countdown waits while you talk. A failed step stops the rest of the plan.
 - Text from apps cannot close the `[screen]` block. Your words are always a block of their own.
-- The log holds times and costs, not what you typed. The history file stays on this Mac.
+- The log holds times, costs and code places, not what you said, typed or saw. The history file stays on this Mac.
 
 ## Files
 

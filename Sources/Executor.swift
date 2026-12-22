@@ -18,7 +18,11 @@ enum ToolOut {
     }
 }
 
-struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
+struct ToolFail: Error {
+    let msg: String              // for the model and the caption; can hold words from the screen
+    let at: String               // for the log file: only the place in the code
+    init(_ m: String, file: StaticString = #fileID, line: UInt = #line) { msg = m; at = "\(file):\(line)" }
+}
 
 /// Mouse, keys, text, apps, links and pictures of the main display.
 /// Pictures are in logical points (scaled to maxShotWidth), so coordinates map 1:1 or by `k`.
