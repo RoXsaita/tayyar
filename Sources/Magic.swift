@@ -1,232 +1,388 @@
 import AppKit
 import QuartzCore
 
-/// The full-screen "magic" layer: Tayyar's own gliding arrow, click ripples, a typing bubble,
-/// a soft screen-edge glow while it works, ink the user draws, and marks Claude draws.
-/// Everything runs in Core Animation, so no animation ever delays an action.
-/// The window is left out of the screenshots Claude sees (own app excluded), but shows in screen recordings.
-/// Colours: white cores with dark halos, so marks read by lightness on any background.
+/// The flight layer: Tayyar's paper plane, and one motion for each kind of action, so you see what it does.
+///   click      the plane flies to the target on a dotted path, four corners close around the target, a press rings out
+///   type       a dark ribbon beside the field writes the text
+///   keys       key caps go down one after the other above the card
+///   scroll     arrows stream along the edge of the area
+///   open app   the app's icon jumps out of the card, then opens into its window
+///   open page  the address writes itself, and a line runs along the top of the window until the page is there
+///   window     a white outline slides from the old place to the new one
+///   look/read  a band of light goes once over the window
+/// No animation ever delays an action: they start with it and end by themselves.
 @MainActor final class Magic {
-    let panel: NSPanel
-    let root: CALayer
-    let view: InkView
-    let arrow = CALayer()             // the pointer: a halo and the arrow shape, moved as one
-    let arrowShape = CAShapeLayer()
-    let halo = CAGradientLayer()
-    let tag = CATextLayer()
-    let tagBox = CALayer()
-    var edges: [CAGradientLayer] = []
-    var arrowShown = false
-    var tagHide: DispatchWorkItem?
-    var marks: [CALayer] = []
+    let stage: Stage
+    weak var hud: HUD?
+    private var root: CALayer { stage.flight }
+    private var size: CGSize { stage.size }
+    private let plane = CALayer(), body = CALayer()
+    private(set) var flying = false
+    private var edges: [CALayer] = []
+    private var chips: [CALayer] = []            // the ribbon or the key caps on show
+    private var lockLayers: [CALayer] = []
+    private var iconLayer: CALayer?, iconAt = Date.distantPast
+    private var pageLine: CALayer?
+    /// The frame of the thing that the next click aims at.
+    var target: CGRect?
     /// Strokes the user drew, in global top-left points. Claude sees them in its screenshots.
-    var strokes: [[CGPoint]] { view.strokes }
-    var size: CGSize
+    var strokes: [[CGPoint]] { stage.view?.strokes ?? [] }
 
-    init() {
-        let frame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1728, height: 1117)
-        size = frame.size
-        panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.level = .screenSaver
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.ignoresMouseEvents = true
-        panel.hidesOnDeactivate = false
-        panel.becomesKeyOnlyIfNeeded = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        view = InkView(frame: NSRect(origin: .zero, size: frame.size))
-        view.wantsLayer = true
-        panel.contentView = view
-        root = CALayer()
-        root.frame = CGRect(origin: .zero, size: frame.size)
-        root.isGeometryFlipped = true            // top-left origin, like CGEvent coordinates
-        view.layer?.addSublayer(root)
-        view.root = root
-        buildEdges()
-        buildArrow()
-        panel.setFrame(frame, display: false)
-        panel.orderFrontRegardless()
+    init(stage: Stage, hud: HUD?) {
+        self.stage = stage; self.hud = hud
+        buildEdges(); buildPlane()
+        stage.onFit.append { [weak self] in self?.buildEdges() }
     }
 
-    // MARK: arrow
+    // MARK: the plane
 
-    func buildArrow() {
-        let p = CGMutablePath()
-        // A classic pointer, tip at (0,0), about 26 pt tall.
-        let raw: [(CGFloat, CGFloat)] = [(0, 0), (0, 21), (5.2, 16.2), (9, 25), (12.6, 23.5), (8.9, 14.9), (15.6, 14.9)]
-        let pts = raw.map { CGPoint(x: $0.0, y: $0.1) }
-        p.addLines(between: pts); p.closeSubpath()
-        arrowShape.path = p
-        arrowShape.fillColor = NSColor.white.cgColor
-        arrowShape.strokeColor = NSColor(white: 0.05, alpha: 1).cgColor
-        arrowShape.lineWidth = 1.5
-        arrowShape.lineJoin = .round
-        arrowShape.shadowColor = NSColor.black.cgColor
-        arrowShape.shadowOpacity = 0.55
-        arrowShape.shadowRadius = 4
-        arrowShape.shadowOffset = CGSize(width: 0, height: 2)
-        // A soft light halo around the tip, so the pointer reads on dark screens too.
-        halo.type = .radial
-        halo.colors = [NSColor(white: 1, alpha: 0.45).cgColor, NSColor(white: 1, alpha: 0).cgColor]
-        halo.startPoint = CGPoint(x: 0.5, y: 0.5); halo.endPoint = CGPoint(x: 1, y: 1)
-        halo.frame = CGRect(x: -26, y: -26, width: 60, height: 60)
-        let b = CABasicAnimation(keyPath: "opacity")
-        b.fromValue = 0.55; b.toValue = 1; b.duration = 0.9; b.autoreverses = true; b.repeatCount = .infinity
-        halo.add(b, forKey: "pulse")
-        arrow.addSublayer(halo)
-        arrow.addSublayer(arrowShape)
-        arrow.bounds = .zero
-        arrow.anchorPoint = .zero
-        arrow.opacity = 0
-        arrow.setAffineTransform(CGAffineTransform(scaleX: 1.45, y: 1.45))
-        root.addSublayer(arrow)
-
-        tagBox.backgroundColor = NSColor(white: 0.06, alpha: 0.82).cgColor
-        tagBox.cornerRadius = 11
-        tagBox.borderColor = NSColor(white: 1, alpha: 0.35).cgColor
-        tagBox.borderWidth = 1
-        tagBox.opacity = 0
-        tagBox.anchorPoint = .zero
-        tag.fontSize = 15
-        tag.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
-        tag.foregroundColor = NSColor.white.cgColor
-        tag.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
-        tag.alignmentMode = .left
-        tag.truncationMode = .end
-        tagBox.addSublayer(tag)
-        root.addSublayer(tagBox)
+    /// The nose is the tip, at (0,0), and points up and left like a normal pointer.
+    private func buildPlane() {
+        func poly(_ p: [(CGFloat, CGFloat)]) -> CGPath { let q = CGMutablePath(); q.addLines(between: p.map { CGPoint(x: $0.0, y: $0.1) }); q.closeSubpath(); return q }
+        let whole = poly([(0, 0), (8, 34), (15.5, 21.5), (24, 30), (30, 24), (21.5, 15.5), (34, 8)])
+        let parts: [(CGPath, CGColor)] = [(whole, Brand.white), (poly([(0, 0), (8, 34), (17, 17)]), Brand.white), (poly([(0, 0), (17, 17), (34, 8)]), Brand.red), (poly([(12.6, 24.2), (24, 30), (0, 0)]), Brand.rgb(0xD9D3C8)), (poly([(0, 0), (30, 24), (24.2, 12.6)]), Brand.rgb(0x7D0000))]
+        for (i, (p, c)) in parts.enumerated() {
+            let l = CAShapeLayer(); l.path = p; l.fillColor = c; l.lineJoin = .round
+            if i == 0 { l.strokeColor = Brand.white; l.lineWidth = 6; l.shadowColor = Brand.ink; l.shadowOpacity = 0.6; l.shadowRadius = 5; l.shadowOffset = CGSize(width: 0, height: 3) }
+            else { l.strokeColor = Brand.ink; l.lineWidth = 1 }
+            body.addSublayer(l)
+        }
+        for l in [plane, body] { l.anchorPoint = .zero; l.bounds = .zero }
+        body.sublayerTransform = CATransform3DMakeScale(1.2, 1.2, 1)
+        plane.opacity = 0; plane.zPosition = 10
+        plane.addSublayer(body)
+        still { root.addSublayer(plane) }
     }
 
-    /// Glide the arrow to a point. Returns the travel time, so a ripple can land when the arrow arrives.
+    /// Fly to a point on a soft curve. Returns the travel time, so a press can land when the plane arrives.
     @discardableResult
     func glide(to p: CGPoint) -> CFTimeInterval {
-        let from = arrow.presentation()?.position ?? arrow.position
-        let dist = hypot(p.x - from.x, p.y - from.y)
-        if !arrowShown {
-            arrowShown = true
-            CATransaction.begin(); CATransaction.setDisableActions(true)
-            arrow.position = CGPoint(x: p.x + 40, y: p.y + 60)
-            CATransaction.commit()
+        var from = plane.presentation()?.position ?? plane.position
+        if !flying {
+            flying = true
+            from = hud?.visible == true ? hud!.hangar : CGPoint(x: p.x + 60, y: p.y + 90)
+            plane.ease("opacity", to: Float(1), from: Float(0), 0.06)
+            plane.spring("transform.scale", to: 1.0, from: 0.3, damping: 20, stiffness: 400)
         }
-        let start = arrow.presentation()?.position ?? arrow.position
-        let a = CASpringAnimation(keyPath: "position")
-        a.fromValue = NSValue(point: start)
-        a.toValue = NSValue(point: p)
-        a.damping = 22; a.stiffness = 420; a.mass = 1; a.initialVelocity = 0
-        let travel = min(0.32, max(0.12, Double(dist) / 2600))
-        a.duration = a.settlingDuration
-        a.speed = Float(a.settlingDuration / travel / 1.6)
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        arrow.position = p
-        arrow.add(a, forKey: "glide")
-        arrow.opacity = 1
-        CATransaction.commit()
-        moveTag()
+        let dx = p.x - from.x, dy = p.y - from.y, dist = hypot(dx, dy)
+        guard dist > 3 else { still { plane.position = p }; return 0 }
+        let travel = min(0.34, max(0.13, Double(dist) / 2600))
+        // The curve bends to one side, a little more on long flights.
+        let bend = min(110, dist * 0.2) * (dx >= 0 ? -1 : 1)
+        let mid = CGPoint(x: from.x + dx * 0.5 - dy / dist * bend, y: from.y + dy * 0.5 + dx / dist * bend)
+        let path = CGMutablePath(); path.move(to: from); path.addQuadCurve(to: p, control: mid)
+        let a = CAKeyframeAnimation(keyPath: "position"); a.path = path; a.calculationMode = .paced; a.duration = travel
+        a.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0.1, 0.2, 1)
+        plane.add(a, forKey: "position")
+        still { plane.position = p }
+        if !Brand.calm {
+            // The nose follows the flight, then turns back to rest.
+            func turn(_ x: CGFloat, _ y: CGFloat) -> Double { var t = atan2(Double(y), Double(x)) + 2.356; while t > .pi { t -= 2 * .pi }; while t < -.pi { t += 2 * .pi }; return t }
+            let r = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+            r.values = [turn(mid.x - from.x, mid.y - from.y), turn(p.x - mid.x, p.y - mid.y), 0]
+            r.keyTimes = [0, 0.6, 1]; r.duration = travel + 0.16
+            r.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            body.add(r, forKey: "turn")
+            if dist > 70 { contrail(path, travel) }
+        }
         return travel
     }
 
-    func moveTag() {
-        CATransaction.begin(); CATransaction.setAnimationDuration(0.22)
-        tagBox.position = CGPoint(x: arrow.position.x + 36, y: arrow.position.y + 46)
-        CATransaction.commit()
+    /// The dotted path behind the plane.
+    private func contrail(_ path: CGPath, _ travel: Double) {
+        for l in [(8.5, Brand.rgb(0x141416, 0.45)), (7.0, Brand.white), (4.6, Brand.red)].map({ w, c in let l = CAShapeLayer(); l.path = path; l.fillColor = nil; l.strokeColor = c; l.lineWidth = w; l.lineCap = .round; return l }) {
+            l.lineDashPattern = [0.01, 17]
+            still { root.insertSublayer(l, below: plane) }
+            l.ease("strokeEnd", to: 1.0, from: 0.0, travel, .easeOut)
+            l.ease("strokeStart", to: 1.0, from: 0.0, 0.34, delay: travel * 0.7, .easeIn)
+            after(travel + 0.42) { l.removeFromSuperlayer() }
+        }
     }
 
-    /// A short label next to the arrow: what it types or presses.
-    func say(_ text: String, near p: CGPoint? = nil) {
-        if let p, !arrowShown || hypot((arrow.position.x - p.x), (arrow.position.y - p.y)) > 1 { glide(to: p) }
-        let font = NSFont.systemFont(ofSize: 15, weight: .semibold)
-        let w = min(440, (text as NSString).size(withAttributes: [.font: font]).width + 28)
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        tag.string = text
-        tagBox.bounds = CGRect(x: 0, y: 0, width: w, height: 30)
-        tag.frame = CGRect(x: 14, y: 5, width: w - 28, height: 20)
-        if !arrowShown { tagBox.position = CGPoint(x: size.width / 2 - w / 2, y: size.height * 0.42) }
-        CATransaction.commit()
-        let pop = CASpringAnimation(keyPath: "transform.scale")
-        pop.fromValue = 0.85; pop.toValue = 1; pop.damping = 14; pop.stiffness = 300; pop.duration = pop.settlingDuration
-        tagBox.add(pop, forKey: "pop")
-        tagBox.opacity = 1
-        tagHide?.cancel()
-        let w2 = DispatchWorkItem { [weak self] in self?.tagBox.opacity = 0 }
-        tagHide = w2
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: w2)
+    // MARK: click
+
+    /// Four corners close around the target.
+    private func lock(_ r: CGRect, hold: Double) {
+        lockLayers.forEach { $0.fadeAway(0.08) }
+        let box = r.insetBy(dx: -5, dy: -5), len = min(16, box.width / 3, box.height / 2.4), c: CGFloat = 7
+        let p = CGMutablePath()
+        for (x, y, sx, sy) in [(box.minX, box.minY, 1.0, 1.0), (box.maxX, box.minY, -1, 1), (box.maxX, box.maxY, -1, -1), (box.minX, box.maxY, 1, -1)] as [(CGFloat, CGFloat, CGFloat, CGFloat)] {
+            p.move(to: CGPoint(x: x + sx * (c + len), y: y))
+            p.addLine(to: CGPoint(x: x + sx * c, y: y))
+            p.addQuadCurve(to: CGPoint(x: x, y: y + sy * c), control: CGPoint(x: x, y: y))
+            p.addLine(to: CGPoint(x: x, y: y + sy * (c + len)))
+        }
+        let g = CALayer(); g.frame = CGRect(origin: .zero, size: size)
+        g.anchorPoint = CGPoint(x: box.midX / size.width, y: box.midY / size.height); g.position = CGPoint(x: box.midX, y: box.midY)
+        Brand.cased(p, 3).forEach { g.addSublayer($0) }
+        still { root.insertSublayer(g, below: plane) }
+        let big = 1 + min(0.9, 70 / max(60, max(box.width, box.height)))
+        g.spring("transform.scale", to: 1.0, from: big, damping: 21, stiffness: 420)
+        g.ease("opacity", to: Float(1), from: Float(0), 0.1)
+        lockLayers = [g]
+        g.fadeAway(0.18, delay: hold)
     }
 
-    // MARK: clicks
-
-    /// A ripple where the click lands, timed to the arrow's arrival.
+    /// The press where the click lands, timed to the plane's arrival.
     func ripple(at p: CGPoint, count: Int = 1, delay: CFTimeInterval = 0) {
+        let aim = target.flatMap { $0.insetBy(dx: -4, dy: -4).contains(p) && $0.width < size.width * 0.8 && $0.height < size.height * 0.6 ? $0 : nil } ?? CGRect(x: p.x - 20, y: p.y - 20, width: 40, height: 40)
+        target = nil
+        lock(aim, hold: delay + 0.42)
+        // The target itself flashes when it is pressed.
+        let flash = CALayer(); flash.frame = aim; flash.cornerRadius = min(8, aim.height / 3); flash.backgroundColor = Brand.rgb(0xB80000, 0.32); flash.borderColor = Brand.white; flash.borderWidth = 1.5; flash.opacity = 0
+        still { root.insertSublayer(flash, below: plane) }
+        let f = CAKeyframeAnimation(keyPath: "opacity"); f.values = [0, 1, 0]; f.keyTimes = [0, 0.2, 1]; f.duration = 0.34
+        f.beginTime = CACurrentMediaTime() + delay; f.fillMode = .backwards; flash.add(f, forKey: "flash")
+        after(delay + 0.5) { flash.removeFromSuperlayer() }
         for i in 0..<max(1, count) {
-            for (r, w, white) in [(26.0, 5.0, 0.05), (26.0, 2.4, 1.0)] {
-                let c = CAShapeLayer()
-                c.path = CGPath(ellipseIn: CGRect(x: -r, y: -r, width: r * 2, height: r * 2), transform: nil)
-                c.fillColor = nil
-                c.strokeColor = NSColor(white: white, alpha: white > 0.5 ? 0.95 : 0.5).cgColor
-                c.lineWidth = w
-                c.position = p
-                c.opacity = 0
-                root.insertSublayer(c, below: arrow)
-                let g = CAAnimationGroup()
-                let s = CABasicAnimation(keyPath: "transform.scale"); s.fromValue = 0.25; s.toValue = 1.5
-                let o = CAKeyframeAnimation(keyPath: "opacity"); o.values = [0, 1, 0]; o.keyTimes = [0, 0.15, 1]
-                g.animations = [s, o]
-                g.duration = 0.55
-                g.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                g.beginTime = CACurrentMediaTime() + delay + Double(i) * 0.12
-                g.fillMode = .backwards
-                c.add(g, forKey: "ripple")
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.8 + Double(i) * 0.12) { c.removeFromSuperlayer() }
+            let t = delay + Double(i) * 0.12
+            let ring = CGPath(ellipseIn: CGRect(x: -26, y: -26, width: 52, height: 52), transform: nil)
+            let rays = CGMutablePath()
+            for k in 0..<8 { let a = Double(k) * .pi / 4 + .pi / 8; rays.move(to: CGPoint(x: cos(a) * 30, y: sin(a) * 30)); rays.addLine(to: CGPoint(x: cos(a) * 40, y: sin(a) * 40)) }
+            for (path, w, lo, hi) in [(ring, 3.5, 0.2, 1.25), (rays as CGPath, 3.0, 0.4, 1.15)] {
+                if path === rays && Brand.calm { continue }
+                let g = CALayer(); g.position = p; g.opacity = 0
+                Brand.cased(path, w).forEach { g.addSublayer($0) }
+                still { root.insertSublayer(g, below: plane) }
+                let s = CABasicAnimation(keyPath: "transform.scale"); s.fromValue = lo; s.toValue = hi
+                let o = CAKeyframeAnimation(keyPath: "opacity"); o.values = [0, 1, 0]; o.keyTimes = [0, 0.12, 1]
+                let a = CAAnimationGroup(); a.animations = [s, o]; a.duration = 0.46; a.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                a.beginTime = CACurrentMediaTime() + t; a.fillMode = .backwards
+                g.add(a, forKey: "ring")
+                after(t + 0.6) { g.removeFromSuperlayer() }
             }
+            let d = CAKeyframeAnimation(keyPath: "transform.scale"); d.values = [1, 0.72, 1.08, 1]; d.duration = 0.24
+            d.beginTime = CACurrentMediaTime() + t; d.fillMode = .backwards
+            body.add(d, forKey: "press\(i)")
         }
-        // The arrow dips when it clicks.
-        let d = CAKeyframeAnimation(keyPath: "transform.scale")
-        d.values = [1.45, 1.15, 1.45]; d.keyTimes = [0, 0.4, 1]; d.duration = 0.22
-        d.beginTime = CACurrentMediaTime() + delay
-        d.fillMode = .backwards
-        arrow.add(d, forKey: "dip")
     }
 
-    // MARK: edge glow
+    // MARK: ribbons and keys
 
-    func buildEdges() {
+    /// Where a ribbon stands: beside the plane, or above the card when the plane is away.
+    private func seat(_ s: CGSize) -> CGPoint {
+        guard flying else { let t = hud?.visible == true ? hud!.top : CGPoint(x: size.width / 2, y: size.height * 0.8); return CGPoint(x: t.x, y: t.y - 58 - s.height / 2) }
+        let p = plane.position
+        return CGPoint(x: min(size.width - s.width / 2 - 12, max(s.width / 2 + 12, p.x + 34 + s.width / 2)), y: min(size.height - s.height / 2 - 12, p.y + 44 + s.height / 2))
+    }
+    private func clearChips() { chips.forEach { $0.fadeAway(0.1) }; chips = [] }
+
+    /// The text that goes into the field writes itself on a dark ribbon, with a red cursor at its end.
+    func type(_ text: String) { ribbon(text, glyph: nil) }
+
+    private func ribbon(_ raw: String, glyph: String?, hold: Double = 0.9, at place: CGPoint? = nil) {
+        clearChips()
+        let flat = raw.replacingOccurrences(of: "\n", with: " ↩ ")
+        let t = flat.count > 46 ? "…" + flat.suffix(45) : flat
+        let rtl = Brand.rtl(t) ?? false, font = Brand.font(17, bold: true), lead: CGFloat = glyph == nil ? 14 : 42
+        let ps = NSMutableParagraphStyle(); ps.baseWritingDirection = rtl ? .rightToLeft : .leftToRight
+        let a = NSAttributedString(string: t, attributes: [.font: font, .paragraphStyle: ps, .foregroundColor: NSColor.white])
+        let w = (CTLineGetTypographicBounds(CTLineCreateWithAttributedString(a), nil, nil, nil) + 2).rounded(.up), s = CGSize(width: w + lead + 24, height: 40)
+        let b = CALayer(); b.bounds = CGRect(origin: .zero, size: s); b.position = place ?? seat(s)
+        b.backgroundColor = Brand.ink; b.cornerRadius = 10; b.borderWidth = 1; b.borderColor = Brand.rgb(0xFFFFFF, 0.35)
+        b.shadowColor = Brand.rgb(0); b.shadowOpacity = 0.35; b.shadowRadius = 10; b.shadowOffset = CGSize(width: 0, height: 4)
+        if let glyph { let g = Brand.symbol(glyph, 16, Brand.white); g.position = CGPoint(x: 22, y: 20); b.addSublayer(g) }
+        let win = CALayer(); win.masksToBounds = true; win.anchorPoint = CGPoint(x: rtl ? 1 : 0, y: 0)
+        win.position = CGPoint(x: rtl ? lead + w : lead, y: 0); win.bounds = CGRect(x: 0, y: 0, width: w, height: 40)
+        let tx = CATextLayer(); tx.contentsScale = Brand.scale; tx.string = a; tx.isWrapped = false; tx.frame = CGRect(x: 0, y: 7, width: w, height: 28)
+        win.addSublayer(tx); b.addSublayer(win)
+        let cur = CALayer(); cur.backgroundColor = Brand.red; cur.borderColor = Brand.white; cur.borderWidth = 1; cur.cornerRadius = 2; cur.bounds = CGRect(x: 0, y: 0, width: 9, height: 24)
+        let end = rtl ? lead - 6 : lead + w + 7
+        cur.position = CGPoint(x: end, y: 20); b.addSublayer(cur)
+        still { root.insertSublayer(b, below: plane) }
+        chips = [b]
+        let dur = Brand.calm ? 0 : min(0.55, max(0.12, Double(t.count) * 0.02))
+        if dur > 0 {
+            win.ease("bounds", to: NSValue(rect: CGRect(x: 0, y: 0, width: w, height: 40)), from: NSValue(rect: CGRect(x: rtl ? w : 0, y: 0, width: 0, height: 40)), dur, .linear)
+            cur.ease("position.x", to: end, from: rtl ? lead + w : lead, dur, .linear)
+        }
+        b.spring("transform.scale", to: 1.0, from: 0.8, damping: 20, stiffness: 420)
+        b.ease("opacity", to: Float(1), from: Float(0), 0.08)
+        b.fadeAway(0.2, delay: dur + hold)
+    }
+
+    /// Key caps go down one after the other.
+    func keys(_ names: [String], times: Int = 1) {
+        clearChips()
+        let some = Array(names.prefix(9)) + (names.count > 9 ? ["…"] : []) + (times > 1 ? ["×\(times)"] : [])
+        let font = Brand.font(20, bold: true)
+        let ws = some.map { max(46, ($0 as NSString).size(withAttributes: [.font: font]).width + 26) }
+        let total = ws.reduce(0, +) + CGFloat(some.count - 1) * 8
+        let c = seat(CGSize(width: total, height: 52))
+        var x = c.x - total / 2
+        for (i, n) in some.enumerated() {
+            let count = n.hasPrefix("×") || n == "…"
+            let k = CALayer(); k.bounds = CGRect(x: 0, y: 0, width: ws[i], height: 52); k.position = CGPoint(x: x + ws[i] / 2, y: c.y); x += ws[i] + 8
+            let foot = CALayer(); foot.frame = CGRect(x: 0, y: 5, width: ws[i], height: 47); foot.cornerRadius = 10; foot.backgroundColor = Brand.ink
+            foot.shadowColor = Brand.rgb(0); foot.shadowOpacity = 0.35; foot.shadowRadius = 9; foot.shadowOffset = CGSize(width: 0, height: 4)
+            let cap = CALayer(); cap.frame = CGRect(x: 0, y: 0, width: ws[i], height: 46); cap.cornerRadius = 10
+            cap.backgroundColor = count ? Brand.red : Brand.card; cap.borderWidth = 1.5; cap.borderColor = count ? Brand.white : Brand.ink
+            let t = CATextLayer(); t.contentsScale = Brand.scale; t.alignmentMode = .center
+            t.string = NSAttributedString(string: n, attributes: [.font: font, .foregroundColor: NSColor(cgColor: count ? Brand.white : Brand.ink)!]); t.frame = CGRect(x: 0, y: 8, width: ws[i], height: 32)
+            cap.addSublayer(t); k.addSublayer(foot); k.addSublayer(cap)
+            still { root.insertSublayer(k, below: plane) }
+            chips.append(k)
+            let d = Double(i) * 0.05
+            k.spring("transform.scale", to: 1.0, from: 0.6, damping: 20, stiffness: 460, delay: d * 0.6)
+            k.ease("opacity", to: Float(1), from: Float(0), 0.07, delay: d * 0.6)
+            if !count {
+                let a = CAKeyframeAnimation(keyPath: "transform.translation.y"); a.values = [0, 5, 5, 0]; a.keyTimes = [0, 0.3, 0.6, 1]; a.duration = 0.2
+                a.beginTime = CACurrentMediaTime() + 0.1 + d; cap.add(a, forKey: "down")
+            }
+            k.fadeAway(0.2, delay: 0.85 + Double(some.count) * 0.05)
+        }
+    }
+
+    // MARK: scroll
+
+    func scroll(_ dir: String, in area: CGRect) {
+        let r = area.isEmpty ? stage.usable : area.intersection(CGRect(origin: .zero, size: size))
+        let flat = dir == "left" || dir == "right", back = dir == "up" || dir == "left"
+        let b = CALayer(); b.bounds = CGRect(x: 0, y: 0, width: 46, height: 168); b.cornerRadius = 12; b.masksToBounds = true
+        b.backgroundColor = Brand.ink; b.borderWidth = 1.5; b.borderColor = Brand.white
+        b.position = flat ? CGPoint(x: r.midX, y: r.maxY - 60) : CGPoint(x: r.maxX - 52, y: r.midY)
         for i in 0..<4 {
-            let g = CAGradientLayer()
-            g.colors = [NSColor(white: 1, alpha: 0.55).cgColor, NSColor(white: 1, alpha: 0).cgColor]
-            let t: CGFloat = 26
-            switch i {
-            case 0: g.frame = CGRect(x: 0, y: 0, width: size.width, height: t); g.startPoint = CGPoint(x: 0.5, y: 0); g.endPoint = CGPoint(x: 0.5, y: 1)
-            case 1: g.frame = CGRect(x: 0, y: size.height - t, width: size.width, height: t); g.startPoint = CGPoint(x: 0.5, y: 1); g.endPoint = CGPoint(x: 0.5, y: 0)
-            case 2: g.frame = CGRect(x: 0, y: 0, width: t, height: size.height); g.startPoint = CGPoint(x: 0, y: 0.5); g.endPoint = CGPoint(x: 1, y: 0.5)
-            default: g.frame = CGRect(x: size.width - t, y: 0, width: t, height: size.height); g.startPoint = CGPoint(x: 1, y: 0.5); g.endPoint = CGPoint(x: 0, y: 0.5)
-            }
-            g.opacity = 0
-            root.addSublayer(g)
-            edges.append(g)
+            let p = CGMutablePath(); p.move(to: CGPoint(x: 13, y: back ? 11 : 0)); p.addLine(to: CGPoint(x: 23, y: back ? 0 : 11)); p.addLine(to: CGPoint(x: 33, y: back ? 11 : 0))
+            let l = CAShapeLayer(); l.path = p; l.fillColor = nil; l.strokeColor = Brand.white; l.lineWidth = 5; l.lineCap = .round; l.lineJoin = .round
+            l.position = CGPoint(x: 0, y: CGFloat(i) * 46 + 6); b.addSublayer(l)
+            let m = CABasicAnimation(keyPath: "transform.translation.y"); m.fromValue = back ? 46 : -46; m.toValue = 0; m.duration = 0.2; m.repeatCount = 4; l.add(m, forKey: "run")
+        }
+        if flat { b.setValue(-Double.pi / 2, forKeyPath: "transform.rotation.z") }
+        still { root.insertSublayer(b, below: plane) }
+        b.ease("opacity", to: Float(1), from: Float(0), 0.08)
+        b.fadeAway(0.2, delay: 0.75)
+    }
+
+    // MARK: apps, pages, windows
+
+    /// The app's icon jumps out of the card to the middle of the screen.
+    func launch(_ icon: NSImage?) {
+        iconLayer?.fadeAway(0.1)
+        guard let icon, !Brand.calm else { iconLayer = nil; return }
+        let g = CALayer(); g.bounds = CGRect(x: 0, y: 0, width: 148, height: 148)
+        let door = CALayer(); door.frame = g.bounds; door.cornerRadius = 12; door.backgroundColor = Brand.red; door.borderWidth = 3; door.borderColor = Brand.white
+        door.shadowColor = Brand.rgb(0); door.shadowOpacity = 0.4; door.shadowRadius = 26; door.shadowOffset = CGSize(width: 0, height: 12)
+        let i = CALayer(); i.contents = Brand.picture(icon); i.frame = CGRect(x: 14, y: 14, width: 120, height: 120); i.contentsGravity = .resizeAspect
+        g.addSublayer(door); g.addSublayer(i)
+        let from = hud?.visible == true ? hud!.hangar : CGPoint(x: size.width / 2, y: size.height), to = CGPoint(x: stage.usable.midX, y: stage.usable.midY)
+        g.position = to
+        still { root.addSublayer(g) }
+        g.spring("position", to: NSValue(point: to), from: NSValue(point: from), damping: 24, stiffness: 300)
+        g.spring("transform.scale", to: 1.0, from: 0.25, damping: 18, stiffness: 300)
+        door.spring("transform.rotation.z", to: 0.0, from: -0.7, damping: 15, stiffness: 220)
+        iconLayer = g; iconAt = Date()
+        after(3) { [weak self, weak g] in if let g, self?.iconLayer === g { self?.iconLayer = nil; g.fadeAway(0.2) } }
+    }
+
+    /// The app is there: the icon opens into its window.
+    func landed(_ frame: CGRect?) {
+        guard let g = iconLayer else { return }
+        let d = max(0, 0.36 - Date().timeIntervalSince(iconAt))
+        let f = frame.flatMap { $0.width > 80 ? $0 : nil }
+        iconLayer = nil
+        after(d) { [weak self] in
+            g.ease("transform.scale", to: 1.5, 0.22); g.fadeAway(0.2)
+            if let self, let f { self.outline(CGRect(x: g.position.x - 74, y: g.position.y - 74, width: 148, height: 148), f) }
         }
     }
 
-    /// The soft glow around the screen while Tayyar drives. It breathes slowly.
+    /// A white and red outline slides from one frame to another.
+    func outline(_ a: CGRect, _ b: CGRect) {
+        for (w, c, fill) in [(9.0, Brand.white, Brand.rgb(0xFFFFFF, 0.16)), (4.0, Brand.red, Brand.rgb(0, 0))] {
+            let l = CALayer(); l.borderWidth = w; l.borderColor = c; l.cornerRadius = 12; l.backgroundColor = fill
+            l.bounds = CGRect(origin: .zero, size: b.size); l.position = CGPoint(x: b.midX, y: b.midY)
+            if w < 9 { l.bounds = CGRect(x: 0, y: 0, width: b.width - 5, height: b.height - 5); l.cornerRadius = 10 }
+            still { root.insertSublayer(l, below: plane) }
+            l.spring("position", to: NSValue(point: l.position), from: NSValue(point: CGPoint(x: a.midX, y: a.midY)), damping: 25, stiffness: 280)
+            l.spring("bounds.size", to: NSValue(size: l.bounds.size), from: NSValue(size: a.size), damping: 25, stiffness: 280)
+            l.fadeAway(0.28, delay: 0.42)
+        }
+    }
+
+    /// The address writes itself, and a line runs along the top of the window until the page is there.
+    func page(_ host: String, in frame: CGRect) {
+        let f = frame.isEmpty ? stage.usable : frame
+        ribbon(host, glyph: "globe", hold: 0.8, at: CGPoint(x: f.midX, y: f.minY + 92))
+        pageDone()
+        let l = CALayer(); l.frame = CGRect(x: f.minX, y: f.minY, width: f.width, height: 7); l.masksToBounds = true; l.cornerRadius = 3.5; l.backgroundColor = Brand.white
+        let run = CALayer(); run.backgroundColor = Brand.red; run.cornerRadius = 2.5; run.frame = CGRect(x: 0, y: 1, width: f.width * 0.34, height: 5)
+        l.addSublayer(run)
+        let a = CABasicAnimation(keyPath: "position.x"); a.fromValue = -f.width * 0.2; a.toValue = f.width * 1.2; a.duration = 0.8; a.repeatCount = .infinity
+        run.add(a, forKey: "run")
+        still { root.insertSublayer(l, below: plane) }
+        l.ease("opacity", to: Float(1), from: Float(0), 0.1)
+        pageLine = l
+        after(5) { [weak self, weak l] in if let l, self?.pageLine === l { self?.pageDone() } }
+    }
+    func pageDone() { pageLine?.fadeAway(0.25); pageLine = nil }
+
+    /// A band of light goes once over what Tayyar reads.
+    func scan(_ frame: CGRect) {
+        let f = (frame.isEmpty ? stage.usable : frame).intersection(CGRect(origin: .zero, size: size))
+        guard f.width > 40, f.height > 40, !Brand.calm else { return }
+        let w = CALayer(); w.frame = f; w.masksToBounds = true; w.cornerRadius = 10
+        let g = CAGradientLayer(); g.colors = [Brand.rgb(0xB80000, 0), Brand.rgb(0xB80000, 0.3)]; g.startPoint = CGPoint(x: 0.5, y: 0); g.endPoint = CGPoint(x: 0.5, y: 1)
+        g.bounds = CGRect(x: 0, y: 0, width: f.width, height: 150); g.position = CGPoint(x: f.width / 2, y: f.height + 80)
+        let e = CALayer(); e.frame = CGRect(x: 0, y: 145, width: f.width, height: 5); e.backgroundColor = Brand.white; g.addSublayer(e)
+        w.addSublayer(g)
+        still { root.insertSublayer(w, below: plane) }
+        g.ease("position.y", to: f.height + 80, from: -75.0, 0.55, .easeInEaseOut)
+        w.fadeAway(0.1, delay: 0.52)
+        lock(f.insetBy(dx: 14, dy: 14), hold: 0.5)
+    }
+
+    // MARK: the frame around the screen while it works
+
+    private func buildEdges() {
+        let on = edges.first.map { $0.opacity > 0 } ?? false
+        edges.forEach { $0.removeFromSuperlayer() }; edges = []
+        let t: CGFloat = 5, w = size.width, h = size.height
+        for i in 0..<4 {
+            let e = CALayer(); e.masksToBounds = true; e.backgroundColor = Brand.red; e.opacity = 0
+            e.frame = [CGRect(x: 0, y: 0, width: w, height: t), CGRect(x: w - t, y: 0, width: t, height: h), CGRect(x: 0, y: h - t, width: w, height: t), CGRect(x: 0, y: 0, width: t, height: h)][i]
+            // A white light runs once around the screen, edge after edge.
+            let flat = i % 2 == 0, len = (flat ? w : h) * 0.4
+            let g = CAGradientLayer(); g.colors = [Brand.rgb(0xFFFFFF, 0), Brand.white, Brand.rgb(0xFFFFFF, 0)]
+            g.startPoint = flat ? CGPoint(x: 0, y: 0.5) : CGPoint(x: 0.5, y: 0); g.endPoint = flat ? CGPoint(x: 1, y: 0.5) : CGPoint(x: 0.5, y: 1)
+            g.bounds = CGRect(x: 0, y: 0, width: flat ? len : t, height: flat ? t : len)
+            g.position = flat ? CGPoint(x: -len, y: t / 2) : CGPoint(x: t / 2, y: -len)
+            e.addSublayer(g)
+            still { root.insertSublayer(e, at: 0) }
+            edges.append(e)
+        }
+        if on { working(true) }
+    }
+
     func working(_ on: Bool) {
-        for g in edges {
+        for (i, e) in edges.enumerated() {
+            guard let g = e.sublayers?.first else { continue }
+            let flat = i % 2 == 0
             if on {
-                if g.animation(forKey: "breathe") == nil {
-                    let b = CABasicAnimation(keyPath: "opacity")
-                    b.fromValue = 0.45; b.toValue = 1; b.duration = 1.1; b.autoreverses = true; b.repeatCount = .infinity
-                    b.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                    g.add(b, forKey: "breathe")
+                if g.animation(forKey: "loop position") == nil {
+                    let long = flat ? size.width : size.height, len = long * 0.4
+                    var a = -len / 2, b = long + len / 2
+                    if i >= 2 { swap(&a, &b) }
+                    func p(_ v: CGFloat) -> NSValue { NSValue(point: flat ? CGPoint(x: v, y: 2.5) : CGPoint(x: 2.5, y: v)) }
+                    let s = Double(i) / 4
+                    g.loop("position", [p(a), p(a), p(b), p(b)], 2.6, times: [0, s, min(1, s + 0.36), 1].map { NSNumber(value: $0) }, linear: true)
                 }
-                g.opacity = 0.8
+                e.ease("opacity", to: Float(1), 0.25)
             } else {
-                g.removeAnimation(forKey: "breathe")
-                CATransaction.begin(); CATransaction.setAnimationDuration(0.5); g.opacity = 0; CATransaction.commit()
+                e.ease("opacity", to: Float(0), 0.4)
+                after(0.45) { if e.opacity == 0 { g.removeAllAnimations() } }
             }
         }
         if !on {
-            CATransaction.begin(); CATransaction.setAnimationDuration(0.6)
-            arrow.opacity = 0; tagBox.opacity = 0
-            CATransaction.commit()
-            arrowShown = false
+            pageDone()
+            if let g = iconLayer { iconLayer = nil; g.fadeAway(0.2) }
+            guard flying else { return }
+            flying = false
+            // The plane flies home.
+            if let h = hud, h.visible, !Brand.calm {
+                plane.ease("position", to: NSValue(point: h.hangar), 0.26, .easeIn)
+                plane.ease("transform.scale", to: 0.3, 0.26, .easeIn)
+            }
+            plane.ease("opacity", to: Float(0), 0.1, delay: 0.18)
         }
     }
 
@@ -234,22 +390,18 @@ import QuartzCore
 
     /// While the user talks, they can draw on the screen with the mouse or trackpad to point at things.
     func penEnabled(_ on: Bool) {
-        guard on != view.penOn else { return }
-        panel.ignoresMouseEvents = !on
+        guard let view = stage.view, on != view.penOn else { return }
+        stage.panel?.ignoresMouseEvents = !on
         view.penOn = on
         if on { NSCursor.crosshair.push() } else if view.cursorPushed { NSCursor.pop() }
         view.cursorPushed = on
     }
 
-    func clearInk(after: Double = 0) {
+    func clearInk(after s: Double = 0) {
+        guard let view = stage.view else { return }
         let layers = view.inkLayers
         view.inkLayers = []; view.strokes = []
-        DispatchQueue.main.asyncAfter(deadline: .now() + after) {
-            CATransaction.begin(); CATransaction.setAnimationDuration(0.5)
-            for l in layers { l.opacity = 0 }
-            CATransaction.commit()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { for l in layers { l.removeFromSuperlayer() } }
-        }
+        for l in layers { l.fadeAway(0.5, delay: s) }
     }
 
     // MARK: marks Claude draws
@@ -262,7 +414,7 @@ import QuartzCore
         switch shape {
         case .circle:
             // A slightly loose, hand-drawn ellipse that overshoots its start.
-            let c = CGPoint(x: rect.midX, y: rect.midY), rx = rect.width / 2 + 10, ry = rect.height / 2 + 8
+            let c = CGPoint(x: rect.midX, y: rect.midY), rx = rect.width / 2 + 12, ry = rect.height / 2 + 10
             for i in 0...64 {
                 let t = Double(i) / 64 * 2.15 * .pi - 0.3
                 let wob = 1 + 0.035 * sin(t * 3)
@@ -274,8 +426,7 @@ import QuartzCore
             path.addQuadCurve(to: CGPoint(x: rect.maxX + 4, y: rect.maxY + 4), control: CGPoint(x: rect.midX, y: rect.maxY + 10))
         case .arrow:
             let tip = CGPoint(x: rect.midX, y: rect.midY)
-            let tail = CGPoint(x: tip.x - 120, y: tip.y + 90)
-            path.move(to: tail)
+            path.move(to: CGPoint(x: tip.x - 120, y: tip.y + 90))
             path.addQuadCurve(to: tip, control: CGPoint(x: tip.x - 100, y: tip.y + 10))
             path.move(to: CGPoint(x: tip.x - 22, y: tip.y - 2)); path.addLine(to: tip); path.addLine(to: CGPoint(x: tip.x - 8, y: tip.y + 20))
         case .text:
@@ -283,50 +434,28 @@ import QuartzCore
         }
         var group: [CALayer] = []
         if shape != .text {
-            for (w, white) in [(9.0, 0.05), (4.5, 1.0)] {
-                let l = CAShapeLayer()
-                l.path = path; l.fillColor = nil
-                l.strokeColor = NSColor(white: white, alpha: white > 0.5 ? 1 : 0.55).cgColor
-                l.lineWidth = w; l.lineCap = .round; l.lineJoin = .round
-                if white > 0.5 { l.shadowColor = NSColor.white.cgColor; l.shadowOpacity = 0.8; l.shadowRadius = 6; l.shadowOffset = .zero }
-                let a = CABasicAnimation(keyPath: "strokeEnd")
-                a.fromValue = 0; a.toValue = 1; a.duration = 0.45
-                a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                l.add(a, forKey: "draw")
-                root.insertSublayer(l, below: arrow)
+            for l in Brand.cased(path, 5) {
+                l.ease("strokeEnd", to: 1.0, from: 0.0, 0.45, .easeInEaseOut)
+                still { root.insertSublayer(l, below: plane) }
                 group.append(l)
             }
         }
         if let text, !text.isEmpty {
-            let font = NSFont.systemFont(ofSize: 17, weight: .semibold)
-            let w = min(460, (text as NSString).size(withAttributes: [.font: font]).width + 30)
-            let box = CALayer()
-            box.backgroundColor = NSColor(white: 0.06, alpha: 0.88).cgColor
-            box.cornerRadius = 14
-            box.borderColor = NSColor(white: 1, alpha: 0.6).cgColor; box.borderWidth = 1.5
-            var x = rect.maxX + 16
-            if x + w > size.width - 10 { x = max(10, rect.minX - w - 16) }
-            box.frame = CGRect(x: x, y: max(10, rect.midY - 18), width: w, height: 36)
-            let t = CATextLayer()
-            t.string = text; t.font = font; t.fontSize = 17
-            t.foregroundColor = NSColor.white.cgColor
-            t.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
-            t.frame = CGRect(x: 15, y: 7, width: w - 30, height: 22)
-            t.truncationMode = .end
-            box.addSublayer(t)
-            let pop = CASpringAnimation(keyPath: "transform.scale")
-            pop.fromValue = 0.6; pop.toValue = 1; pop.damping = 12; pop.stiffness = 260; pop.duration = pop.settlingDuration
-            box.add(pop, forKey: "pop")
-            root.insertSublayer(box, below: arrow)
+            let font = Brand.font(17, bold: true), rtl = Brand.rtl(text) ?? false
+            let p = Words.plan(text, font, width: 320, rtl: rtl), h = CGFloat(min(4, p.lines)) * Words.lineHeight(font)
+            let box = CALayer(); box.backgroundColor = Brand.ink; box.cornerRadius = 10; box.borderColor = Brand.rgb(0xFFFFFF, 0.5); box.borderWidth = 1
+            let w = p.width + 28
+            var x = rect.maxX + 24
+            if x + w > size.width - 10 { x = max(10, rect.minX - w - 24) }
+            box.frame = CGRect(x: x, y: min(size.height - h - 30, max(10, rect.midY - h / 2 - 9)), width: w, height: h + 18)
+            let t = Words(); t.layer.anchorPoint = .zero; t.layer.frame = CGRect(x: 6, y: 9, width: p.width + 16, height: h); t.layer.bounds.origin.x = -8
+            t.set(text, font, Brand.white, width: p.width, maxLines: 4, rtl: rtl, plan: p)
+            box.addSublayer(t.layer)
+            still { root.insertSublayer(box, below: plane) }
+            box.spring("transform.scale", to: 1.0, from: 0.6, damping: 18, stiffness: 320)
             group.append(box)
         }
-        marks.append(contentsOf: group)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-            CATransaction.begin(); CATransaction.setAnimationDuration(0.6)
-            for l in group { l.opacity = 0 }
-            CATransaction.commit()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { for l in group { l.removeFromSuperlayer() } }
-        }
+        for l in group { l.fadeAway(0.5, delay: 8) }
     }
 }
 
@@ -351,15 +480,8 @@ final class InkView: NSView {
     override func mouseDown(with e: NSEvent) {
         guard penOn, let root else { return }
         current = [topLeft(e)]
-        currentLayers = [(10.0, 0.05), (5.0, 1.0)].map { (w, white) in
-            let l = CAShapeLayer()
-            l.fillColor = nil
-            l.strokeColor = NSColor(white: white, alpha: white > 0.5 ? 1 : 0.55).cgColor
-            l.lineWidth = w; l.lineCap = .round; l.lineJoin = .round
-            if white > 0.5 { l.shadowColor = NSColor.white.cgColor; l.shadowOpacity = 0.8; l.shadowRadius = 6; l.shadowOffset = .zero }
-            root.addSublayer(l)
-            return l
-        }
+        currentLayers = Brand.cased(CGMutablePath(), 5)
+        currentLayers.forEach { root.addSublayer($0) }
         inkLayers.append(contentsOf: currentLayers)
     }
 

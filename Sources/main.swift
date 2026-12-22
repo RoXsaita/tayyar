@@ -15,6 +15,7 @@ import SwiftUI
     let hotkey = HotKey()
     let esc = EscWatch()
     let typeBox = TypeBox()
+    let firstKey = FirstKey()
     let voice = AVSpeechSynthesizer()
     var status: NSStatusItem!
     var window: NSWindow?
@@ -31,7 +32,8 @@ import SwiftUI
     ]
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        hud = HUD(); exec = Executor(cfg: cfg); magic = Magic(); exec.magic = magic
+        let stage = Stage()
+        hud = HUD(stage: stage); exec = Executor(cfg: cfg); magic = Magic(stage: stage, hud: hud); exec.magic = magic
         runner = Runner(exec: exec, reader: reader, hud: hud)
         brain = Brain(cfg: cfg, runner: runner, reader: reader, hud: hud)
         model = Model(cfg)
@@ -58,6 +60,7 @@ import SwiftUI
         hotkey.onType = { [weak self] in self?.typeInstead() }
         let hk = hotkey.register()
         typeBox.onSubmit = { [weak self] t in self?.typed(t) }
+        typeBox.past = { [weak self] in var seen = Set<String>(); return (self?.model.history ?? []).map(\.words).filter { seen.insert($0).inserted } }
         esc.talk = TalkKey(cfg.talkKey) ?? TalkKey("right-option")!
         let tapOK = AXIsProcessTrusted() && esc.start()
         esc.onEsc = { [weak self] in self?.escPressed() }
@@ -74,7 +77,7 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 2.0 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.0 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
@@ -112,8 +115,8 @@ import SwiftUI
     // MARK: menu and window
 
     func icon() {
-        let name = listening ? "waveform" : brain.running ? "paperplane.fill" : "paperplane"
-        status?.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "Tayyar")
+        status?.button?.image = Brand.menuIcon(listening: listening, working: brain.running)
+        status?.button?.setAccessibilityLabel("Tayyar")
     }
 
     func makeMenu() {
@@ -143,8 +146,9 @@ import SwiftUI
     func showWindow(_ pane: String) {
         model.pane = pane; model.refresh()
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 560), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-            w.title = "Tayyar"; w.isReleasedWhenClosed = false; w.delegate = self
+            let w = NSWindow(contentRect: NSRect(origin: .zero, size: Panel.size), styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+            w.title = "Tayyar"; w.titlebarAppearsTransparent = true; w.titleVisibility = .hidden; w.isMovableByWindowBackground = true
+            w.appearance = NSAppearance(named: .aqua); w.backgroundColor = NSColor(cgColor: Brand.paper); w.isReleasedWhenClosed = false; w.delegate = self
             w.contentView = NSHostingView(rootView: Panel(m: model, models: App.models))
             w.center(); window = w
         }
@@ -158,12 +162,30 @@ import SwiftUI
     // MARK: typed requests
 
     @objc func typeInstead() {
-        if !typeBox.toggleWillClose { brain.keyDown() }       // read the window before the box opens
+        if !typeBox.isOpen { brain.keyDown() }       // read the window before the card opens
         typeBox.toggle()
     }
     func typed(_ t: String) {
         lastText = t
+        hud.take(t)
         brain.final(t)
+    }
+    /// A tap on the talk key: talk, or start to type. While a task runs the keys belong to the task, so then you only talk.
+    func tapped() {
+        tapMode = true
+        guard listening, !brain.running else { return }
+        hud.canType = true; if lastText.isEmpty { hud.listen("") }
+        firstKey.arm { [weak self] c in
+            guard let self, self.listening else { return }
+            self.listener.cancel(); self.endListening()
+            self.hud.hide()
+            self.typeBox.open(c)
+        }
+    }
+    /// Everything that belongs to listening is switched off.
+    func endListening() {
+        listening = false; pauseTimer?.invalidate(); icon()
+        magic.penEnabled(false); firstKey.disarm(); hud.canType = false
     }
 
     func speak(_ s: String) {
@@ -201,22 +223,23 @@ import SwiftUI
         } else {
             if let t = armTimer, t.isValid {              // let go before the arm time: a tap, unless it was a chord
                 t.invalidate()
-                if !chord && Date().timeIntervalSince(keyAt) < 0.3 { startListening(warm: false); tapMode = true }
+                if !chord && Date().timeIntervalSince(keyAt) < 0.3 { startListening(warm: false); tapped() }
                 return
             }
             if stopTap { stopTap = false; stopListening(); return }
             if chord { cancelChord(); return }
-            if Date().timeIntervalSince(keyAt) < 0.3 { tapMode = true } else { stopListening() }
+            if Date().timeIntervalSince(keyAt) < 0.3 { tapped() } else { stopListening() }
         }
     }
 
     /// The talk key was used with another key, so it was not a talk press.
     func cancelChord() {
         guard listening else { return }
-        listener.cancel(); listening = false; pauseTimer?.invalidate(); icon()
-        magic.penEnabled(false); brain.dropSpec()
-        if !brain.running { hud.hide() }
+        listener.cancel(); endListening(); brain.dropSpec()
+        quietCard()
     }
+    /// Nothing was said: the card goes away, or back to the work that is running.
+    func quietCard() { if brain.running { hud.show("◆ Thinking", runner.heard) } else { hud.hide() } }
 
     func hotDown() {
         if listening && tapMode { stopListening(); return }
@@ -225,7 +248,7 @@ import SwiftUI
     }
     func hotUp() {
         guard listening else { return }
-        if Date().timeIntervalSince(pressAt) < 0.35 { tapMode = true } else { stopListening() }
+        if Date().timeIntervalSince(pressAt) < 0.35 { tapped() } else { stopListening() }
     }
 
     func startListening(warm: Bool = true) {
@@ -242,7 +265,7 @@ import SwiftUI
         magic.penEnabled(true)                // while you talk, you can draw on the screen to point
         listening = true; icon()
         Log.write("listen start \(Int(Date().timeIntervalSince(keyAt) * 1000)) ms after the key")
-        hud.show("● Listening", "")
+        hud.listen("")
         pauseTimer?.invalidate()
         pauseTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
     }
@@ -258,8 +281,8 @@ import SwiftUI
 
     func stopListening() {
         guard listening else { return }
-        magic.penEnabled(false)
-        listening = false; pauseTimer?.invalidate(); icon()
+        endListening()
+        hud.endListening()
         brain.pause(lastText)                  // the words are probably complete: start now, 0.1 to 0.2 s before the final text
         listener.stop()
     }
@@ -274,11 +297,10 @@ import SwiftUI
 
     func heard(_ t: String, final: Bool) {
         if t != lastText { lastText = t; lastChange = Date(); if !final { brain.partial(t) } }
-        if !final { if !brain.running { hud.show("● Listening", t) }; return }
-        listening = false; pauseTimer?.invalidate(); icon()
-        magic.penEnabled(false)
+        if !final { if listening { hud.listen(t) }; return }
+        endListening()
         Log.write("final words: \(t.split(separator: " ").count)")
-        if t.isEmpty { brain.dropSpec(); if !brain.running { hud.hide() } } else { brain.final(t) }
+        if t.isEmpty { brain.dropSpec(); quietCard() } else { hud.listen(t); brain.final(t) }
     }
 
     /// The user clicked or typed while Tayyar works: the Mac is theirs.
@@ -292,8 +314,7 @@ import SwiftUI
     func escPressed() {
         if runner.countdownActive { runner.countdownStopped = true; return }
         if Date().timeIntervalSince(lastEsc) < 0.7 {
-            listener.cancel(); listening = false; pauseTimer?.invalidate(); icon()
-            magic.penEnabled(false); voice.stopSpeaking(at: .immediate)
+            listener.cancel(); endListening(); voice.stopSpeaking(at: .immediate)
             brain.stopAll()
             lastEsc = .distantPast
         } else { lastEsc = Date() }
@@ -304,7 +325,7 @@ import SwiftUI
 
 /// A brain with everything it needs, for tests.
 @MainActor func makeBrain(_ cfg: Config, headless: Bool = false) -> Brain {
-    let hud = HUD(headless: headless), ex = Executor(cfg: cfg), r = ScreenReader()
+    let hud = HUD(stage: headless ? nil : Stage()), ex = Executor(cfg: cfg), r = ScreenReader()
     if headless { ex.fakeShots = true }
     return Brain(cfg: cfg, runner: Runner(exec: ex, reader: r, hud: hud), reader: r, hud: hud)
 }
@@ -324,7 +345,7 @@ if args.count > 1, args[1].hasPrefix("--") {
             if let m = option("--model") { cfg.model = m }
             if args.contains("--no-early") { cfg.early = false }
             let b = makeBrain(cfg)
-            let magic = Magic(); b.runner.exec.magic = magic
+            let magic = Magic(stage: b.hud.stage!, hud: b.hud); b.runner.exec.magic = magic
             b.onRunning = { magic.working($0) }
             if let i = option("--max"), let n = Int(i) { b.maxRounds = n }
             let esc = EscWatch(); _ = esc.start()
@@ -338,7 +359,7 @@ if args.count > 1, args[1].hasPrefix("--") {
                 let words = say.split(separator: " ").map(String.init)
                 for i in 1...max(1, words.count) {
                     let part = words.prefix(i).joined(separator: " ")
-                    b.hud.show("● Listening", part)
+                    b.hud.listen(part)
                     if !args.contains("--no-early") { b.partial(part) }
                     try? await Task.sleep(nanoseconds: 260_000_000)
                 }
@@ -373,11 +394,15 @@ if args.count > 1, args[1].hasPrefix("--") {
             let m = Model(Config()); m.pane = option("--pane") ?? "Setup"
             if args.contains("--ok") { m.mic = true; m.access = true; m.screen = true; m.signedIn = true }
             m.history = [Past(at: Date(), words: "Open Notes and write a list for the weekend", reply: "The list is in a new note.", seconds: 2.4, cost: 0.006, how: "done"), Past(at: Date(), words: "Scroll down", reply: "Scroll down", seconds: 0.02, cost: 0, how: "instant")]
-            let w = NSWindow(contentRect: NSRect(x: -3000, y: 0, width: 600, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
-            let v = NSHostingView(rootView: Panel(m: m, models: App.models).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light)); w.appearance = NSAppearance(named: .aqua); w.contentView = v
+            let w = NSWindow(contentRect: NSRect(origin: CGPoint(x: -3000, y: 0), size: Panel.size), styleMask: [.titled], backing: .buffered, defer: false)
+            let v = NSHostingView(rootView: Panel(m: m, models: App.models)); w.appearance = NSAppearance(named: .aqua); w.contentView = v
             w.layoutIfNeeded(); try? await Task.sleep(nanoseconds: 500_000_000)
             let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2]))
+        case "--typebox":
+            // The typing card as a picture. Tayyar --typebox OUT.png TEXT
+            if let (i, _) = TypeBox().picture(args.count > 3 ? args[3] : "", app: NSWorkspace.shared.icon(forFile: "/System/Applications/Notes.app"), name: "Notes") { try? NSBitmapImageRep(cgImage: i).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2])) }
+        case "--film": await Film.make(args[2], stills: option("--stills"), only: option("--only"))
         case "--stt": _ = await Listener.transcribeFile(args[2], locale: option("--locale") ?? "en-US", words: Config.load().words + ["Claude", "ChatGPT", "Gmail"])
         case "--status":
             print("sign-in: \(Auth().kind)")

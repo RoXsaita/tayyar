@@ -96,8 +96,13 @@ func parseKeySequence(_ text: String) -> [KeyCombo]? {
     let parts = text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "," }).map(String.init)
     guard parts.count > 1 else { return nil }
     var out: [KeyCombo] = []
-    for p in parts { guard let c = parseCombo(p) else { return nil }; out.append(c) }
-    return out
+    for p in parts {
+        // "right x4 down" presses right four times.
+        if let last = out.last, let m = p.wholeMatch(of: /[x×](\d{1,2})/), let n = Int(m.1), n > 0 { out += Array(repeating: last, count: min(n, 50) - 1); continue }
+        guard let c = parseCombo(p) else { return nil }
+        out.append(c)
+    }
+    return out.count > 1 && out.count <= 300 ? out : nil
 }
 
 /// Shortcuts that usually send, delete or post. They get the countdown if no confirm came first.

@@ -53,34 +53,80 @@ struct Past: Codable, Identifiable { var id = UUID(); var at: Date; var words: S
     }
 }
 
+// MARK: the look of the window
+
+private let paper = Color(cgColor: Brand.paper), cardC = Color(cgColor: Brand.card), ink = Color(cgColor: Brand.ink), red = Color(cgColor: Brand.red), soft = Color(cgColor: Brand.soft), hair = Color(cgColor: Brand.line)
+private func type(_ s: CGFloat, _ bold: Bool = false) -> Font { Font(Brand.font(s, bold: bold) as CTFont) }
+
+struct PlaneShape: Shape {
+    var fold = false
+    func path(in r: CGRect) -> Path { let p = Brand.plane(min(r.width, r.height)); return Path(fold ? p.fold : p.wings) }
+}
+/// The red tile with the plane, or with another sign.
+private struct Sign: View {
+    var name: String? = nil, size: CGFloat = 44, filled = true
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size > 30 ? 10 : 8).fill(filled ? red : cardC)
+            if !filled { RoundedRectangle(cornerRadius: size > 30 ? 10 : 8).strokeBorder(ink, style: StrokeStyle(lineWidth: 1.5, dash: name == nil ? [4, 3] : [])) }
+            if let name { Image(systemName: name).font(.system(size: size * 0.42, weight: .bold)).foregroundStyle(filled ? .white : ink) }
+            else if filled { ZStack { PlaneShape().fill(.white); PlaneShape(fold: true).fill(.white.opacity(0.62)) }.frame(width: size * 0.62, height: size * 0.62) }
+        }.frame(width: size, height: size)
+    }
+}
+private struct Press: ButtonStyle {
+    var main = true
+    func makeBody(configuration c: Configuration) -> some View {
+        c.label.font(type(14, true)).foregroundStyle(main ? .white : ink).padding(.horizontal, 16).padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 8).fill(main ? red : cardC)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(main ? .clear : ink, lineWidth: 1.5))
+            .scaleEffect(c.isPressed ? 0.95 : 1).animation(.spring(duration: 0.18), value: c.isPressed)
+    }
+}
+private extension View {
+    func card(_ pad: CGFloat = 16) -> some View {
+        padding(pad).frame(maxWidth: .infinity, alignment: .leading).background(RoundedRectangle(cornerRadius: 12).fill(cardC)).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(hair))
+    }
+}
+
 private struct Check: View {
     let on: Bool, name: String, why: String, button: String, go: () -> Void
     var body: some View {
         HStack(spacing: 14) {
-            // A tick in a full circle or an empty dashed circle: the shape tells the state.
-            ZStack {
-                if on { Circle().fill(Color.primary); Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(Color(nsColor: .windowBackgroundColor)) }
-                else { Circle().strokeBorder(Color.primary, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3])) }
-            }.frame(width: 26, height: 26)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name).font(.headline)
-                Text(why).font(.callout).foregroundStyle(.secondary)
+            // A tick on a red tile, or an empty dashed tile: the shape tells the state.
+            Sign(name: on ? "checkmark" : nil, size: 34, filled: on)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(type(15, true))
+                Text(why).font(type(13)).foregroundStyle(soft).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            if on { Text("Ready").foregroundStyle(.secondary) } else { Button(button, action: go) }
-        }.padding(.vertical, 6)
+            if on { Text("Ready").font(type(13, true)) } else { Button(button, action: go).buttonStyle(Press()) }
+        }.card(12)
     }
 }
 
 struct Panel: View {
     @ObservedObject var m: Model
     let models: [(String, String)]
+    static let size = CGSize(width: 640, height: 640)
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("", selection: $m.pane) { ForEach(["Setup", "Settings", "History", "Help"], id: \.self) { Text($0) } }
-                .pickerStyle(.segmented).labelsHidden().padding(14)
-            Divider()
+            HStack(spacing: 12) {
+                Sign()
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Tayyar").font(type(22, true))
+                    Text(m.ready ? "Hold \(TalkKey(m.cfg.talkKey)?.label ?? "the talk key") and talk, or tap it and type." : "Not ready yet").font(type(13)).foregroundStyle(soft)
+                }
+                Spacer()
+            }.padding(.horizontal, 24).padding(.top, 34).padding(.bottom, 14)
+            HStack(spacing: 6) {
+                ForEach(["Setup", "Settings", "History", "Help"], id: \.self) { p in
+                    Button { withAnimation(.spring(duration: 0.25)) { m.pane = p } } label: {
+                        Text(p).font(type(14, true)).foregroundStyle(m.pane == p ? .white : ink).frame(maxWidth: .infinity).padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(m.pane == p ? ink : .clear)).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }.padding(4).background(RoundedRectangle(cornerRadius: 11).fill(Color(cgColor: Brand.rgb(0xE8E1D5)))).padding(.horizontal, 24)
             Group {
                 switch m.pane {
                 case "Settings": settings
@@ -89,147 +135,135 @@ struct Panel: View {
                 default: setup
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        }.frame(width: 600, height: 560)
+        }
+        .frame(width: Panel.size.width, height: Panel.size.height).background(paper).foregroundStyle(ink).tint(red).environment(\.colorScheme, .light)
     }
 
     static func open(_ pane: String) { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!) }
 
     var setup: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(m.ready ? "Tayyar is ready" : "Four things to switch on").font(.title2.bold())
-            Text(m.ready ? "Hold \(TalkKey(m.cfg.talkKey)?.label ?? "the talk key") and talk." : "Press each button. macOS asks you once.").foregroundStyle(.secondary).padding(.bottom, 10)
+        VStack(alignment: .leading, spacing: 10) {
+            Text(m.ready ? "Everything is switched on" : "Switch on these four things").font(type(19, true))
             Check(on: m.mic, name: "Microphone", why: "To hear you while you hold the key. Speech stays on this Mac.", button: "Allow") {
                 if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined { AVCaptureDevice.requestAccess(for: .audio) { _ in Task { @MainActor in m.refresh() } } } else { Panel.open("Privacy_Microphone") }
             }
-            Divider()
             Check(on: m.access, name: "Accessibility", why: "To read what is in the window, click and type.", button: "Allow") {
                 _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary); Panel.open("Privacy_Accessibility")
             }
-            Divider()
             Check(on: m.screen, name: "Screen recording", why: "Only for apps that cannot be read as text. Needs one restart of Tayyar.", button: "Allow") {
                 if !CGRequestScreenCaptureAccess() { Panel.open("Privacy_ScreenCapture") }
             }
-            Divider()
             Check(on: m.signedIn, name: "Claude sign-in", why: "The ant sign-in on this Mac. Uses your Console credit.", button: "How") { m.pane = "Help" }
             Spacer()
             HStack {
-                Toggle("Open Tayyar when I log in", isOn: Binding(get: { m.login }, set: { m.setLogin($0) }))
+                Toggle("Open Tayyar when I log in", isOn: Binding(get: { m.login }, set: { m.setLogin($0) })).font(type(14))
                 Spacer()
-                Button("Check again") { m.refresh() }
+                Button("Check again") { m.refresh() }.buttonStyle(Press(main: false))
             }
         }.padding(24)
     }
 
+    private func row<V: View>(_ name: String, @ViewBuilder _ v: () -> V) -> some View {
+        HStack { Text(name).font(type(14)); Spacer(minLength: 20); v() }
+    }
+    private func flip(_ name: String, _ b: Binding<Bool>) -> some View { row(name) { Toggle("", isOn: b).labelsHidden().toggleStyle(.switch).controlSize(.small) } }
+    private func pick<T: Hashable>(_ name: String, _ b: Binding<T>, _ all: [(String, T)]) -> some View {
+        row(name) { Picker("", selection: b) { ForEach(all, id: \.1) { Text($0.0).tag($0.1) } }.labelsHidden().fixedSize() }
+    }
+
     var settings: some View {
-        Form {
-            Picker("Talk key (hold or tap)", selection: m.bind("talkKey", \.talkKey)) {
-                Text("Right Shift ⇧").tag("right-shift"); Text("Right Option ⌥").tag("right-option"); Text("Right Command ⌘").tag("right-command"); Text("fn").tag("fn")
-            }
-            Picker("Model", selection: m.bind("model", \.model)) { ForEach(models, id: \.1) { Text($0.0).tag($0.1) } }
-            Picker("Language I speak", selection: m.bind("locale", \.locale)) { Text("English (US)").tag("en-US"); Text("English (UK)").tag("en-GB"); Text("Arabic").tag("ar-SA") }
-            Picker("Countdown before it sends or deletes", selection: m.bind("countdownSeconds", \.countdownSeconds)) { Text("2 seconds").tag(2.0); Text("3 seconds").tag(3.0); Text("5 seconds").tag(5.0) }
-            Toggle("Read answers aloud", isOn: m.bind("speak", \.speak))
-            Toggle("Start before I finish talking", isOn: m.bind("early", \.early))
-            Toggle("Run simple commands without AI", isOn: m.bind("instant", \.instant))
-            Toggle("Practice mode: no clicks or keys", isOn: m.bind("dryRun", \.dryRun))
-            TextField("Names I say often", text: Binding(get: { m.cfg.words.joined(separator: ", ") }, set: { m.set("words", \.words, $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }) }), prompt: Text("names, apps, places; put a comma between them"))
-            VStack(alignment: .leading) {
-                Text("Things Tayyar should know about me")
-                TextEditor(text: m.bind("about", \.about)).font(.body).frame(height: 70).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
-            }
-        }.formStyle(.grouped)
+        ScrollView {
+            VStack(spacing: 12) {
+                VStack(spacing: 11) {
+                    pick("Talk key: hold it, or tap it", m.bind("talkKey", \.talkKey), [("Right Shift ⇧", "right-shift"), ("Right Option ⌥", "right-option"), ("Right Command ⌘", "right-command"), ("fn", "fn")])
+                    Divider()
+                    pick("Language I speak", m.bind("locale", \.locale), [("English (US)", "en-US"), ("English (UK)", "en-GB"), ("Arabic", "ar-SA")])
+                    Divider()
+                    pick("Model", m.bind("model", \.model), models)
+                    Divider()
+                    pick("Countdown before it sends or deletes", m.bind("countdownSeconds", \.countdownSeconds), [("2 seconds", 2.0), ("3 seconds", 3.0), ("5 seconds", 5.0)])
+                }.card()
+                VStack(spacing: 11) {
+                    flip("Start before I finish talking", m.bind("early", \.early)); Divider()
+                    flip("Run simple commands without AI", m.bind("instant", \.instant)); Divider()
+                    flip("Read answers aloud", m.bind("speak", \.speak)); Divider()
+                    flip("Practice mode: no clicks or keys", m.bind("dryRun", \.dryRun))
+                }.card()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Names I say often").font(type(14, true))
+                    TextField("", text: Binding(get: { m.cfg.words.joined(separator: ", ") }, set: { m.set("words", \.words, $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }) }), prompt: Text("names, apps, places; put a comma between them"))
+                        .textFieldStyle(.plain).font(type(14)).padding(9).background(RoundedRectangle(cornerRadius: 8).fill(.white)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(hair))
+                    Text("Things Tayyar should know about me").font(type(14, true)).padding(.top, 4)
+                    TextEditor(text: m.bind("about", \.about)).font(type(14)).scrollContentBackground(.hidden).padding(6).frame(height: 74)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(.white)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(hair))
+                }.card()
+            }.padding(24)
+        }
     }
 
     var history: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                let tasks = m.history.filter { $0.how != "instant" }
-                Text("\(m.history.count) requests, $\(String(format: "%.2f", m.history.reduce(0) { $0 + $1.cost })) in total" + (tasks.isEmpty ? "" : ", middle time \(String(format: "%.1f", tasks.map(\.seconds).sorted()[tasks.count / 2])) s")).foregroundStyle(.secondary)
-                Spacer()
-                Button("Clear") { m.history = []; m.saveHistory() }.disabled(m.history.isEmpty)
-            }.padding(14)
-            Divider()
-            List(m.history) { p in
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: ["done": "checkmark", "instant": "bolt", "stopped": "stop", "failed": "xmark", "ask": "questionmark"][p.how] ?? "checkmark").frame(width: 18)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(p.words).fontWeight(.medium)
-                        Text(p.reply).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(String(format: "%.1f s", p.seconds)).monospacedDigit()
-                        Text(p.at.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
-                    }
-                }.padding(.vertical, 3)
+        let tasks = m.history.filter { $0.how != "instant" }.map(\.seconds).sorted()
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                figure("\(m.history.count)", "requests")
+                figure(tasks.isEmpty ? "0 s" : String(format: "%.1f s", tasks[tasks.count / 2]), "middle time")
+                figure("$" + String(format: "%.2f", m.history.reduce(0) { $0 + $1.cost }), "in total")
+                Button("Clear") { m.history = []; m.saveHistory() }.buttonStyle(Press(main: false)).disabled(m.history.isEmpty)
             }
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    ForEach(m.history) { p in
+                        HStack(alignment: .top, spacing: 12) {
+                            Sign(name: ["done": "checkmark", "instant": "bolt.fill", "stopped": "stop.fill", "failed": "exclamationmark", "ask": "questionmark"][p.how] ?? "checkmark", size: 28, filled: p.how == "done" || p.how == "instant")
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(p.words).font(type(14, true))
+                                Text(p.reply).font(type(13)).foregroundStyle(soft)
+                            }.textSelection(.enabled)
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text(String(format: "%.1f s", p.seconds)).font(type(14, true)).monospacedDigit()
+                                Text(p.at.formatted(date: .abbreviated, time: .shortened)).font(type(12)).foregroundStyle(soft)
+                            }
+                        }.card(12)
+                    }
+                }.padding(.bottom, 24)
+            }
+        }.padding(.horizontal, 24).padding(.top, 18)
+    }
+    private func figure(_ n: String, _ w: String) -> some View {
+        VStack(alignment: .leading, spacing: -2) { Text(n).font(type(22, true)).monospacedDigit(); Text(w).font(type(12)).foregroundStyle(soft) }.card(12)
+    }
+
+    private func help(_ keys: String, _ what: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            Text(keys).font(type(14, true)).padding(.horizontal, 9).padding(.vertical, 3).background(RoundedRectangle(cornerRadius: 7).fill(.white)).overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(ink, lineWidth: 1.5)).frame(width: 128, alignment: .leading)
+            Text(what).font(type(14)).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     var help: some View {
-        ScrollView {
+        let key = TalkKey(m.cfg.talkKey)?.label ?? "talk key"
+        return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("How to use it").font(.title2.bold())
-                Text("• Hold \(TalkKey(m.cfg.talkKey)?.label ?? "the talk key"), say what you want, let go. Or tap it once and just talk.\n• Control + Option + Command + Space does the same.\n• Control + Option + Command + T opens a box to type instead.\n• Say more while it works to correct it.\n• Press Esc twice to stop. A click or a key of yours also stops it.\n• Before it sends or deletes, you see a countdown. One Esc stops that step.\n• While you talk, draw a circle with the mouse around \"this\".")
-                Text("Try").font(.headline)
-                Text("“Scroll down” · “Next tab” · “Open Notes and write a list for the weekend” · “Put Chrome on the left and Notes on the right” · “What does this page say?” · “Ask Claude to check my calendar”")
-                Text("Claude sign-in").font(.headline)
-                Text("Tayyar uses the ant sign-in on this Mac. If it ran out, type this in Terminal and approve in the browser:")
-                Text("ant auth login").font(.system(.body, design: .monospaced)).textSelection(.enabled).padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-                Text("Thanks").font(.headline)
-                Text("Some ideas come from the open source projects Tandem, Glidepath, Freefall and jev-use (all MIT).").foregroundStyle(.secondary)
-            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 11) {
+                    help("Hold \(key)", "Say what you want, then let go.")
+                    help("Tap \(key)", "Then talk, or just start to type. Both happen in the same card.")
+                    help("⌃⌥⌘ T", "Opens the typing card directly. The up arrow brings back your last requests.")
+                    help("esc esc", "Stops everything. A click or a key of yours also stops it.")
+                    help("esc", "Stops one step during its countdown, before it sends or deletes.")
+                }.card()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Good to know").font(type(15, true))
+                    Text("Say more while it works to correct it. While you talk, draw a circle with the mouse around \"this\".").font(type(14))
+                    Text("Try: “Scroll down” · “Open Notes and write a list for the weekend” · “Put Chrome on the left and Notes on the right” · “What does this page say?”").font(type(14))
+                }.card()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Claude sign-in").font(type(15, true))
+                    Text("Tayyar uses the ant sign-in on this Mac. If it ran out, type this in Terminal and approve it in the browser:").font(type(14))
+                    Text("ant auth login").font(.system(size: 14, design: .monospaced)).textSelection(.enabled).padding(8).background(RoundedRectangle(cornerRadius: 8).fill(.white)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(hair))
+                }.card()
+                Text("Some ideas come from the open source projects Tandem, Glidepath, Freefall and jev-use (all MIT). The letters are IBM Plex Sans Arabic (SIL Open Font License).").font(type(12)).foregroundStyle(soft)
+            }.padding(24)
         }
-    }
-}
-
-/// The box to type a request instead of talking.
-@MainActor final class TypeBox: NSObject, NSTextFieldDelegate {
-    var panel: KeyPanel?
-    let field = NSTextField()
-    var onSubmit: ((String) -> Void)?
-    var before: NSRunningApplication?
-
-    final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
-
-    var toggleWillClose: Bool { panel?.isVisible == true }
-
-    func toggle() {
-        if let p = panel, p.isVisible { close(); return }
-        before = NSWorkspace.shared.frontmostApplication
-        let p = panel ?? {
-            let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 620, height: 60), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            p.level = .statusBar; p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            p.appearance = NSAppearance(named: .vibrantDark)
-            let v = NSView(frame: NSRect(x: 0, y: 0, width: 620, height: 60))
-            v.wantsLayer = true; v.layer?.backgroundColor = NSColor(white: 0.07, alpha: 0.96).cgColor
-            v.layer?.cornerRadius = 18; v.layer?.masksToBounds = true; v.layer?.borderWidth = 1; v.layer?.borderColor = NSColor(white: 1, alpha: 0.25).cgColor
-            field.frame = NSRect(x: 22, y: 16, width: 576, height: 28)
-            field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
-            field.font = .systemFont(ofSize: 20); field.textColor = .white
-            field.placeholderAttributedString = NSAttributedString(string: "What should Tayyar do?", attributes: [.foregroundColor: NSColor(white: 0.66, alpha: 1), .font: NSFont.systemFont(ofSize: 20)])
-            field.delegate = self
-            v.addSubview(field); p.contentView = v
-            panel = p
-            return p
-        }()
-        field.stringValue = ""
-        if let s = NSScreen.main { p.setFrameOrigin(NSPoint(x: s.visibleFrame.midX - 310, y: s.visibleFrame.minY + s.visibleFrame.height * 0.62)) }
-        p.makeKeyAndOrderFront(nil)
-        p.makeFirstResponder(field)
-    }
-
-    func close() { panel?.orderOut(nil) }
-
-    func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
-        if sel == #selector(NSResponder.insertNewline(_:)) {
-            let t = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-            close()
-            if !t.isEmpty { onSubmit?(t) }
-            return true
-        }
-        if sel == #selector(NSResponder.cancelOperation(_:)) { close(); return true }
-        return false
     }
 }

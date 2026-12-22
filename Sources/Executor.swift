@@ -210,6 +210,21 @@ struct ToolFail: Error {
         }
     }
 
+    /// The real icon of an app, for the card and the launch.
+    func icon(_ name: String) -> NSImage? {
+        let key = name.lowercased().replacingOccurrences(of: ".app", with: "").trimmingCharacters(in: .whitespaces)
+        if let u = appIndex[key] { return NSWorkspace.shared.icon(forFile: u.path) }
+        return NSWorkspace.shared.runningApplications.first { $0.activationPolicy == .regular && ($0.localizedName?.lowercased() ?? "") == key }?.icon
+    }
+    /// The frame of the app's front window, from the window server: no question to the app, so no waiting.
+    static func frontFrame(pid: pid_t) -> CGRect? {
+        let l = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in l where w[kCGWindowOwnerPID as String] as? pid_t == pid && w[kCGWindowLayer as String] as? Int == 0 {
+            if let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b), r.width > 80, r.height > 60 { return r }
+        }
+        return nil
+    }
+
     func running(_ url: URL) -> NSRunningApplication? {
         NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url.standardizedFileURL }
     }
@@ -284,7 +299,8 @@ struct ToolFail: Error {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = Executor.webURL(text) else { throw ToolFail("Give a full https:// address.") }
         note("Opening \(url.host ?? "link")")
-        magic?.say("↗︎  " + (url.host ?? "link"))
+        magic?.page(url.host ?? "link", in: .zero)
+        defer { magic?.pageDone() }
         if dryRun { trace.append("url \(t)"); return "Opened \(url.host ?? t) (dry run)." }
         let t0 = Date()
         if Executor.gmailCompose(url) { return try await gmailDraft(url, t0: t0) }

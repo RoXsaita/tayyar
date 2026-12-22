@@ -230,13 +230,13 @@ enum Guard {
         while Date().timeIntervalSince(t0) < countdownSeconds {
             if countdownStopped || stopped || Task.isCancelled { Log.write("countdown stopped"); throw UserStopped() }
             if isListening() {                    // new words may change the step: start the countdown again after them
-                if shown != -2 { shown = -2; hud.show("● Listening", "\(what) waits for you") }
+                if shown != -2 { shown = -2; hud.wait(what) }
                 t0 = Date()
                 try? await Task.sleep(nanoseconds: 40_000_000)
                 continue
             }
             let left = Int((countdownSeconds - Date().timeIntervalSince(t0)).rounded(.up))
-            if left != shown { shown = left; hud.show("▲ \(what)", "In \(left)… press Esc to stop") }
+            if left != shown { shown = left; hud.count(what, left: left) }
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
         if countdownStopped || stopped || Task.isCancelled || isListening() { throw UserStopped() }
@@ -295,12 +295,16 @@ enum Guard {
         lastWasClick = false
         switch c {
         case .open(let n):
+            let icon = exec.icon(n)
+            hud.act(Step(glyph: "app.fill", verb: "Open", object: n, icon: icon), heard: heard)
+            exec.magic?.launch(icon)
             let r = try await exec.openApp(n)
+            exec.magic?.landed(exec.dryRun ? nil : front.flatMap { Executor.frontFrame(pid: $0.processIdentifier) })
             if let a = front { reader.wake(a) }
             owed = .quick
             return r
         case .url(let u):
-            hud.show("◆ Opening \(URL(string: u)?.host ?? "the page")", heard)
+            hud.act(Step(glyph: "globe", verb: "Open", object: URL(string: u)?.host ?? "the page"), heard: heard)
             if let link = Executor.webURL(u), Executor.gmailCompose(link) { return try await exec.openURL(u) }
             let p = try exec.startURL(u)
             owed = .page(p.pid, p.before, p.host)
@@ -310,8 +314,8 @@ enum Guard {
         case .type(let t):
             try await gateTyping(t)
             let text = Executor.calcFix(t, frontBundle: front?.bundleIdentifier)
-            hud.show("◆ Typing", String(text.prefix(90)))
-            exec.magic?.say("⌨︎  " + String(text.prefix(60)))
+            hud.act(Step(glyph: "keyboard.fill", verb: "Type", detail: String(text.prefix(90))))
+            exec.magic?.type(text)
             await exec.typeText(text)
             exec.calcHasResult = front?.bundleIdentifier == "com.apple.calculator" && text.hasSuffix("=")
             owed = .quick
@@ -319,7 +323,7 @@ enum Guard {
         case .key(let k): return try await key(k)
         case .menu(let path):
             guard let pid = front?.processIdentifier, !path.isEmpty else { throw ToolFail("menu needs a path such as File > Save.") }
-            hud.show("◆ " + path.joined(separator: " › "), heard)
+            hud.act(Step(glyph: "filemenu.and.selection", verb: path.joined(separator: " › ")), heard: heard)
             if exec.dryRun { try await gate(Guard.label(path.last!)); exec.trace.append("menu \(path)"); return "OK" }
             switch await reader.menu(path, pid: pid) {
             case .found(let item, let title):
@@ -332,36 +336,39 @@ enum Guard {
         case .scroll(let dir, let pages, let i):
             var frame = snap.windowFrame
             if let i { let e = try el(i); frame = await reader.locate(e, window: .zero) ?? e.frame }
-            hud.show("◆ Scroll \(dir)", heard)
+            hud.act(Step(glyph: "chevron.\(["up", "left", "right"].contains(dir) ? dir : "down").2", verb: "Scroll", object: dir), heard: heard)
+            exec.magic?.scroll(dir, in: frame)
             await exec.scroll(dir, pages: max(0.1, min(99, pages)), in: frame)
             owed = .quick
             return "OK"
         case .drag(let a, let b):
             let p = try await place(a), q = try await place(b)
-            hud.show("◆ Drag", heard)
+            hud.act(Step(glyph: "hand.draw.fill", verb: "Drag"), heard: heard)
             await exec.drag(p, q)
             owed = .quick
             return "OK"
         case .window(let i, let where_):
             guard let w = snap.windows.first(where: { $0.id == i }) else { throw ToolFail("There is no window w\(i).") }
-            hud.show("◆ \(w.app): \(where_)", heard)
+            let icon = NSRunningApplication(processIdentifier: w.pid)?.icon
+            hud.act(Step(glyph: "macwindow", verb: (Runner.windowWords[where_] ?? "# \(where_)").replacingOccurrences(of: "#", with: w.app), icon: icon), heard: heard)
             if exec.dryRun { exec.trace.append("window \(i) \(where_)"); return "OK" }
             if where_ == "close" { try await gate(.countdown("Close \(w.title.isEmpty ? w.app : w.title)")) }
             let ok = await reader.place(w, where_, screen: Runner.usable())
             if where_ == "front" || ["left", "right", "top", "bottom", "full"].contains(where_) {
                 NSRunningApplication(processIdentifier: w.pid)?.activate()
             }
+            if ok, let to = Runner.frame(where_) { exec.magic?.outline(snap.windowFrame.isEmpty ? to.insetBy(dx: 120, dy: 90) : snap.windowFrame, to) }
             owed = .quick
             guard ok else { throw ToolFail("This window does not allow \(where_).") }
             return "OK"
         case .find(let q):
-            hud.show("◆ Looking for “\(q.prefix(40))”", heard)
+            hud.act(Step(glyph: "magnifyingglass", verb: "Find", object: String(q.prefix(40))), heard: heard); exec.magic?.scan(snap.windowFrame)
             await settle()
             let hits = await reader.find(q, pid: front?.processIdentifier ?? 0)
             for h in hits { known[h.id] = h }
             return hits.isEmpty ? "Nothing in this window has \"\(q)\"." : "Found (some can be out of view; click brings them into view):\n" + hits.map(\.line).joined(separator: "\n")
         case .read(let about):
-            hud.show("◆ Reading", heard)
+            hud.act(Step(glyph: "text.viewfinder", verb: "Read", object: snap.app), heard: heard); exec.magic?.scan(snap.windowFrame)
             await settle()
             var t = await reader.readAll(pid: front?.processIdentifier ?? 0, max: about.isEmpty ? 14_000 : 400_000)
             if !about.isEmpty {
@@ -371,7 +378,7 @@ enum Guard {
             }
             return t.isEmpty ? "No text could be read here. Use look." : "[text of the window]\n\(t)\n[/text]"
         case .look:
-            hud.show("◆ Looking", heard)
+            hud.act(Step(glyph: "eye.fill", verb: "Look at", object: snap.app), heard: heard); exec.magic?.scan(snap.windowFrame)
             await settle()
             image = try await exec.capture(region: nil)
             return "The picture is below. Its pixels are the same x,y that click takes (\(exec.shotW)x\(exec.shotH))."
@@ -385,6 +392,20 @@ enum Guard {
             confirmed = (what, Date())
             return "The user let it pass."
         case .ask, .say: return "OK"
+        }
+    }
+
+    static let windowWords = ["left": "# to the left half", "right": "# to the right half", "top": "# to the top half", "bottom": "# to the bottom half", "full": "# to full size", "front": "Bring up #", "min": "Put # away", "close": "Close #"]
+    /// Where a window goes, for the outline that shows the move.
+    static func frame(_ place: String) -> CGRect? {
+        let v = usable()
+        switch place {
+        case "left": return CGRect(x: v.minX, y: v.minY, width: v.width / 2, height: v.height)
+        case "right": return CGRect(x: v.midX, y: v.minY, width: v.width / 2, height: v.height)
+        case "top": return CGRect(x: v.minX, y: v.minY, width: v.width, height: v.height / 2)
+        case "bottom": return CGRect(x: v.minX, y: v.midY, width: v.width, height: v.height / 2)
+        case "full": return v
+        default: return nil
         }
     }
 
@@ -416,11 +437,13 @@ enum Guard {
             if e.state.contains("disabled") { throw ToolFail("e\(i) \"\(e.label)\" is disabled now.") }
             if !["field", "textarea"].contains(e.role) { labels.append(e.label) }
         }
-        hud.show("◆ " + (right ? "Right-click" : count == 2 ? "Double-click" : "Click") + (name.isEmpty ? "" : " “\(name.prefix(44))”"), heard)
+        hud.act(Step(glyph: right ? "contextualmenu.and.cursorarrow" : count == 2 ? "cursorarrow.click.2" : "cursorarrow.rays", verb: right ? "Right-click" : count == 2 ? "Double-click" : "Click", object: String(name.prefix(44))), heard: heard)
         if exec.dryRun { try await gate(Guard.worst(right ? [] : labels)); exec.trace.append("click \(t) x\(count)\(right ? " right" : "")"); lastWasClick = true; return "OK" }
         var p = try await place(t)
+        var aim: CGRect?
         if case .id(let i) = t {
             let e = known[i]!
+            aim = CGRect(x: p.x - e.frame.width / 2, y: p.y - e.frame.height / 2, width: e.frame.width, height: e.frame.height)
             let sees = await reader.hits(e.ax, at: p)
             if !exec.screen.contains(p) || !sees {
                 // Something covers it, or it is off the screen: press it through accessibility.
@@ -433,7 +456,7 @@ enum Guard {
         }
         // The safety check looks at what is really at this place now, also for plain points, rows and texts.
         if !right { try await gate(Guard.worst(labels + (await reader.labels(at: p)))) }
-        exec.magic?.say(right ? "Right-click" : count == 2 ? "Double-click" : "Click")
+        exec.magic?.target = aim
         await exec.click(at: p, button: right ? .right : .left, count: count, flags: [])
         owed = .quick; lastWasClick = true
         return "OK"
@@ -447,9 +470,10 @@ enum Guard {
         // The list can show a shortened value, so the length comes from the field itself, now.
         let length = exec.dryRun ? e.value.count : max(e.value.count, await reader.valueLength(e.ax))
         if e.role == "textarea" && length > 150 { throw ToolFail("e\(i) already has a long text, and set would replace all of it. Click it and use type, or use key cmd+a first if the user wants to replace it.") }
-        hud.show("◆ Typing", String(text.prefix(90)))
+        hud.act(Step(glyph: "character.cursor.ibeam", verb: "Fill in", object: String(e.label.prefix(40)), detail: String(text.prefix(90))))
         if exec.dryRun { exec.trace.append("set e\(i) \(text)"); return "OK" }
         let p = try await place(.id(i))
+        exec.magic?.target = CGRect(x: p.x - e.frame.width / 2, y: p.y - e.frame.height / 2, width: e.frame.width, height: e.frame.height)
         await exec.click(at: p, button: .left, count: 1, flags: [])
         var inField = false
         for _ in 0..<14 {           // until the field has the focus
@@ -462,7 +486,7 @@ enum Guard {
         guard inField else { throw ToolFail("The field e\(i) did not take the focus. Click it, look, then use type.") }
         try await gateTyping(text)
         await exec.press(parseCombo("cmd+a")!)
-        if text.isEmpty { await exec.press(parseCombo("backspace")!) } else { exec.magic?.say("⌨︎  " + String(text.prefix(60))); await exec.typeText(text) }
+        if text.isEmpty { await exec.press(parseCombo("backspace")!) } else { exec.magic?.type(text); await exec.typeText(text) }
         owed = .quick
         return "OK"
     }
@@ -474,7 +498,7 @@ enum Guard {
         guard !want.isEmpty else { throw ToolFail("set needs the name of an option for the pop-up e\(i).") }
         if e.state.contains("disabled") { throw ToolFail("e\(i) is disabled now.") }
         try await gate(Guard.worst([e.label, text]))
-        hud.show("◆ \(e.label.isEmpty ? "Choose" : String(e.label.prefix(40)))", text)
+        hud.act(Step(glyph: "checklist", verb: "Choose", object: text, detail: String(e.label.prefix(40))))
         if exec.dryRun { exec.trace.append("set e\(i) \(text)"); return "OK" }
         func now() async -> String { ScreenReader.clean(await reader.value(e.ax), 100).lowercased() }
         if await now() == want { return "OK" }
@@ -528,8 +552,8 @@ enum Guard {
         // In Calculator, Return after a sum that ended in "=" repeats the last operation and spoils the result.
         if exec.calcHasResult, bundle == "com.apple.calculator", combos.count == 1, combos[0].flags.isEmpty, [36, 76, 24].contains(Int(combos[0].code ?? 0)) { return "OK" }
         exec.calcHasResult = false
-        hud.show("◆ \(prettyKeys(t).prefix(40))" + (n > 1 ? " ×\(n)" : ""), heard)
-        exec.magic?.say(combos.count > 1 ? combos.prefix(8).map { prettyKeys($0.label) }.joined(separator: " ") : prettyKeys(t) + (n > 1 ? "  ×\(n)" : ""))
+        hud.act(Step(glyph: "command", verb: "Press", object: combos.prefix(8).map { prettyKeys($0.label) }.joined(separator: " ") + (combos.count > 8 ? " …" : "") + (n > 1 ? " ×\(n)" : "")), heard: heard)
+        exec.magic?.keys(combos.map { prettyKeys($0.label) }, times: n)
         for _ in 0..<n {
             for c in combos {
                 if stopped { throw UserStopped() }
@@ -583,7 +607,7 @@ extension Executor {
     /// Opens a link and returns at once. `pageLoaded` waits for the page, only if a next step needs it.
     func startURL(_ text: String) throws -> (pid: pid_t?, before: String?, host: String) {
         guard let url = Executor.webURL(text) else { throw ToolFail("Give a full https:// address.") }
-        magic?.say("↗︎  " + (url.host ?? "link"))
+        magic?.page(url.host ?? "link", in: .zero)
         if dryRun { trace.append("url \(text)"); return (nil, nil, url.host ?? "") }
         let browser = NSWorkspace.shared.urlForApplication(toOpen: url).flatMap { running($0) }
         let before = browser.flatMap { Executor.windowTitle(pid: $0.processIdentifier) }
@@ -594,6 +618,7 @@ extension Executor {
 
     func pageLoaded(pid: pid_t?, before: String?, host: String, reader r: ScreenReader) async {
         let t0 = Date()
+        defer { magic?.pageDone() }
         guard let pid else { await settle(cap: 4, frames: 4, minTime: 0.6); return }
         var changed = false
         while Date().timeIntervalSince(t0) < 4 && !stopped {

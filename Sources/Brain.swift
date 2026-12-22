@@ -509,7 +509,7 @@ struct LineReader {
             begin(t); turn = await building?.value
         }
         spec = nil; building = nil; pendingWords = ""
-        hud.show("◆ Working", t)
+        hud.show("◆ Thinking", t)
         var rounds = 0, checked = false
         while let now = turn, rounds < maxRounds {
             rounds += 1
