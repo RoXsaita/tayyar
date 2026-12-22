@@ -70,7 +70,8 @@ struct Snapshot {
         return s
     }
 
-    var listing: String { raw ?? header + "\n" + els.map(\.line).joined(separator: "\n") + footer }
+    var listing: String { raw ?? ScreenReader.neutral(whole) }
+    private var whole: String { header + "\n" + els.map(\.line).joined(separator: "\n") + footer }
 
     /// Keeps the listing short: first long texts get shorter, then plain texts in the middle go. Things to press always stay.
     mutating func fit(_ limit: Int = 9000) {
@@ -121,11 +122,11 @@ struct Snapshot {
         let now = Set(els.map(\.id))
         let changed = els.filter { was[$0.id] != $0.line }
         let gone = old.els.filter { !now.contains($0.id) }.map { "e\($0.id)" }
-        if changed.isEmpty && gone.isEmpty { return header + "\n(nothing changed in this window)" }
+        if changed.isEmpty && gone.isEmpty { return ScreenReader.neutral(header) + "\n(nothing changed in this window)" }
         guard changed.count * 2 < els.count else { return listing }
         var s = header + "\nchanged or new (all other lines are as before):\n" + changed.map(\.line).joined(separator: "\n")
         if !gone.isEmpty { s += "\ngone: " + (gone.count > 60 ? "\(gone.count) lines" : gone.joined(separator: " ")) }
-        return s + footer
+        return ScreenReader.neutral(s + footer)
     }
 }
 
@@ -269,19 +270,16 @@ final class ScreenReader {
     static let rowRoles: Set<String> = ["AXRow", "AXCell", "AXOutlineRow"]
     static let listRoles: Set<String> = ["AXTable", "AXOutline", "AXList", "AXBrowser", "AXContentList"]
 
-    /// Text from apps and pages cannot open or close the app's own [screen] and [text] marks.
-    /// Invisible characters inside a mark do not hide it.
+    /// Text from apps and pages gets round brackets. Square ones belong only to the app's own [screen] and [text] marks,
+    /// so no text on the screen can open or close them, however it is split or hidden.
     static func neutral(_ s: String) -> String {
-        s.replacingOccurrences(of: markPattern, with: "($1", options: [.regularExpression, .caseInsensitive])
+        var v = String.UnicodeScalarView()
+        for c in s.unicodeScalars { v.append(c == "[" ? "(" : c == "]" ? ")" : c) }
+        return String(v)
     }
-    private static let markPattern: String = {
-        let gap = #"[\s\p{Cf}\x{FFFC}]*"#
-        func spaced(_ w: String) -> String { w.map { String($0) }.joined(separator: gap) }
-        return #"\[("# + gap + "/?" + gap + "(?:" + spaced("screen") + "|" + spaced("text") + "))"
-    }()
 
     static func clean(_ s: String, _ max: Int) -> String {
-        var t = String(s.prefix(4000)).replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\"", with: "'")
+        var t = String(String.UnicodeScalarView(s.unicodeScalars.prefix(4000))).replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\"", with: "'")
             .replacingOccurrences(of: "\u{200e}", with: "").replacingOccurrences(of: "\u{200f}", with: "").replacingOccurrences(of: "\u{fffc}", with: "")
         while t.contains("  ") { t = t.replacingOccurrences(of: "  ", with: " ") }
         t = neutral(t).trimmingCharacters(in: .whitespaces)       // last, on the text as the model sees it

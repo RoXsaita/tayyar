@@ -324,8 +324,8 @@ enum Guard {
                 try await gate(Guard.label(title))
                 guard await reader.press(item) else { throw ToolFail("The menu item \"\(title)\" did not react.") }
                 owed = .quick; return "OK"
-            case .disabled(let t): throw ToolFail("The menu item \"\(t)\" is grey now.")
-            case .missing(let have): throw ToolFail("No such menu item. Here are the items at that level: " + have.prefix(40).joined(separator: ", "))
+            case .disabled(let t): throw ToolFail("The menu item \"\(ScreenReader.neutral(t))\" is grey now.")
+            case .missing(let have): throw ToolFail("No such menu item. Here are the items at that level: " + ScreenReader.neutral(have.prefix(40).joined(separator: ", ")))
             }
         case .scroll(let dir, let pages, let i):
             var frame = snap.windowFrame
