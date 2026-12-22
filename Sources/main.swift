@@ -149,7 +149,7 @@ import SwiftUI
             w.center(); window = w
         }
         NSApp.setActivationPolicy(.regular)
-        window?.makeKeyAndOrderFront(nil)
+        window?.makeKeyAndOrderFront(nil); window?.orderFrontRegardless()
         NSApp.activate()
     }
     func windowWillClose(_ n: Notification) { NSApp.setActivationPolicy(.accessory) }
