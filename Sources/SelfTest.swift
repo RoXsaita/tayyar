@@ -43,7 +43,7 @@ import AppKit
         let b = makeBrain(c, headless: true)
         b.runner.countdownSeconds = countdown
         b.runner.exec.appIndex = ["notes": URL(fileURLWithPath: "/System/Applications/Notes.app"), "calculator": URL(fileURLWithPath: "/System/Applications/Calculator.app")]
-        b.snapTask = Task { snap }
+        b.snapTask = Task { snap }; b.runner.testScreen = snap
         b.transport = { d in
             wire.sent.append(try JSONSerialization.jsonObject(with: d) as! [String: Any])
             if !wire.fail.isEmpty { throw wire.fail.removeFirst() }
@@ -92,7 +92,7 @@ import AppKit
         check(i("Scroll down.") == .scroll("down", 0.9), "scroll down")
         check(i("please scroll down a little") == .scroll("down", 0.35), "scroll a little")
         check(i("scroll down three pages") == .scroll("down", 3), "scroll pages")
-        check(i("Go to the top") == .keys("cmd+up", "Top"), "top")
+        check(i("Go to the top") == .scroll("up", 99), "top")
         check(i("Next tab") == .keys("ctrl+tab", "Next tab") && i("next tab", "com.apple.Notes") == nil, "tabs only in browsers")
         check(i("Open Notes") == .app("notes") && i("open the calculator app") == .app("calculator"), "open app")
         check(i("open YouTube") == .url("https://www.youtube.com", "youtube"), "open site")
@@ -197,6 +197,13 @@ import AppKit
             let w = Wire([reply("say \"ok\"")]); let b = brain(w, a); b.final("what is this page"); await finish(b)
             let c = (w.sent[0]["messages"] as! [[String: Any]])[0]["content"] as! [[String: Any]]
             check(c.last!["text"] as? String == "The user says: what is this page", "the user's words are the last block")
+        }
+        // read with key words gives the right passage only
+        do {
+            let long = String(repeating: "Nothing to see in this line of the page. ", count: 200) + "In 2019 the site had 1,135,300 visitors in total. " + String(repeating: "More filler text for the page. ", count: 200)
+            let p = ScreenReader.passages(long, about: "visitors 2019")
+            check(p.contains("1,135,300") && p.count < 1500, "passage found, short")
+            check(ScreenReader.passages(long, about: "elephants").isEmpty, "no passage")
         }
         // Payment is never pressed
         do {

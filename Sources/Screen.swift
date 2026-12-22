@@ -475,10 +475,79 @@ final class ScreenReader {
         }
     }
 
+    /// The parts of a long text that have the most of the asked words, in reading order.
+    static func passages(_ text: String, about: String, piece: Int = 420, keep: Int = 8) -> String {
+        let small: Set<String> = ["the", "and", "for", "how", "what", "who", "when", "where", "many", "much", "was", "were", "are", "did", "does", "has", "had", "with", "this", "that", "from", "page"]
+        let asked: [String] = about.lowercased().split { !$0.isLetter && !$0.isNumber }.map { String($0) }
+        var words: [String] = []
+        for w in asked where w.count > 1 && !small.contains(w) {
+            let stem = w.count > 5 && w.hasSuffix("s") ? String(w.dropLast()) : w
+            if !words.contains(stem) { words.append(stem) }
+        }
+        guard !words.isEmpty else { return "" }
+        let all = Array(text.replacingOccurrences(of: "\n", with: " "))
+        var parts: [(Int, String, Int)] = [], i = 0
+        while i < all.count {
+            // pieces overlap, so a sentence on a border is whole in one of them
+            let p = String(all[i..<min(all.count, i + piece + 140)]), low = p.lowercased()
+            parts.append((i, p, words.filter { low.contains($0) }.count)); i += piece
+        }
+        let ranked = parts.filter { $0.2 > 0 }.sorted { a, b in a.2 != b.2 ? a.2 > b.2 : a.0 < b.0 }
+        let best = Array(ranked.prefix(keep))
+        guard let top = best.first?.2 else { return "" }
+        return best.filter { $0.2 * 2 >= top }.sorted { $0.0 < $1.0 }.map { "… " + $0.1 + " …" }.joined(separator: "\n")
+    }
+
+    /// The web page in the front window: from the focus up, else a short search down.
+    private func webArea(_ pid: pid_t) -> AXUIElement? {
+        let ax = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(ax, 0.3)
+        var a = ScreenReader.element(ax, kAXFocusedUIElementAttribute as String)
+        for _ in 0..<40 {
+            guard let x = a else { break }
+            if ScreenReader.text(x, kAXRoleAttribute as String) == "AXWebArea" { return x }
+            a = ScreenReader.element(x, kAXParentAttribute as String)
+        }
+        guard let win = ScreenReader.element(ax, kAXFocusedWindowAttribute as String) else { return nil }
+        var row = [win], seen = 0
+        while !row.isEmpty, seen < 300 {
+            let x = row.removeFirst(); seen += 1
+            guard let n = ScreenReader.node(x) else { continue }
+            if n.role == "AXWebArea" { return x }
+            row.append(contentsOf: n.kids.prefix(40))
+        }
+        return nil
+    }
+
+    struct Page { var host = "", loaded = false }
+    func page(pid: pid_t) async -> Page? {
+        await onQueue { [self] in
+            guard let w = webArea(pid) else { return nil }
+            let done = (ScreenReader.attr(w, "AXLoaded") as? Bool) ?? false
+            let part = (ScreenReader.attr(w, "AXLoadingProgress") as? Double) ?? 0
+            return Page(host: (ScreenReader.attr(w, "AXURL") as? URL)?.host ?? "", loaded: done || part >= 0.95)
+        }
+    }
+
+    /// The text of a web page in one call, where the browser offers it.
+    private func pageText(_ pid: pid_t) -> String? {
+        guard let w = webArea(pid) else { return nil }
+        var range: CFTypeRef?, str: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(w, "AXTextMarkerRangeForUIElement" as CFString, w, &range) == .success, let range,
+              AXUIElementCopyParameterizedAttributeValue(w, "AXStringForTextMarkerRange" as CFString, range, &str) == .success,
+              let s = str as? String, s.count > 200 else { return nil }
+        return s
+    }
+
     /// The text of the whole front window, in reading order.
     func readAll(pid: pid_t, max: Int = 14_000) async -> String {
         await withCheckedContinuation { c in
             queue.async {
+                let t0 = Date()
+                if let s = self.pageText(pid) {
+                    Log.write("page text in one call: \(s.count) characters, \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+                    c.resume(returning: ScreenReader.neutral(String(s.prefix(max)))); return
+                }
                 var out = "", last = ""
                 self.everything(pid: pid, until: Date().addingTimeInterval(2.5)) { _, n in
                     guard n.subrole != "AXSecureTextField" else { return true }
@@ -590,6 +659,8 @@ final class ScreenReader {
         }
     }
 
+    func value(_ el: AXUIElement) async -> String { await onQueue { ScreenReader.node(el)?.valueText ?? "" } }
+
     /// The real length of a field's text now.
     func valueLength(_ el: AXUIElement) async -> Int {
         await onQueue { (ScreenReader.attr(el, kAXNumberOfCharactersAttribute as String) as? Int) ?? ScreenReader.node(el)?.valueText.count ?? 0 }
@@ -668,6 +739,12 @@ final class ScreenReader {
                 let ok = AXUIElementSetAttributeValue(w.ax, kAXSizeAttribute as CFString, sv) == .success
                 AXUIElementSetAttributeValue(w.ax, kAXPositionAttribute as CFString, pv)       // some apps move while they resize
                 AXUIElementPerformAction(w.ax, kAXRaiseAction as CFString)
+                if !ok {        // a window with a fixed size goes to the middle of its place
+                    var size = CGSize.zero
+                    guard let sv = ScreenReader.attr(w.ax, kAXSizeAttribute as String), CFGetTypeID(sv) == AXValueGetTypeID(), AXValueGetValue(sv as! AXValue, .cgSize, &size) else { return false }
+                    var q = CGPoint(x: r.midX - size.width / 2, y: max(r.minY, r.midY - size.height / 2))
+                    return AXUIElementSetAttributeValue(w.ax, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &q)!) == .success
+                }
                 return ok
             }
         }

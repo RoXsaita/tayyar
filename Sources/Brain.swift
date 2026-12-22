@@ -117,7 +117,7 @@ struct LineReader {
     open <app name>            open a Mac app or bring it to the front
     url <address>              open a web address in a new tab
     click <id>                 press an element. Also: double <id>, right <id>, clickxy <x> <y>
-    set <id> "<text>"          put text in a field (replaces what is there)
+    set <id> "<text>"          put text in a field (replaces what is there), or choose an option of a popup by its name
     type "<text>"              type at the cursor; \\n makes a new line
     key <keys>                 press keys: cmd+t, return, escape, "down down return", "down x5"
     menu <Menu > Item>         choose a menu item of the front app
@@ -125,7 +125,7 @@ struct LineReader {
     drag <id or x,y> <id or x,y>
     window <w-id> <front|left|right|full|top|bottom|min|close>
     find "<text>"              search the whole front window, also parts out of view
-    read                       get the full text of the front window
+    read ["<key words>"]       get the text of the front window; with key words only the passages about them, also from parts out of view
     look                       get a picture of the screen, only when the list is not enough
     point <id> "<note>"        draw a circle around something to show it to the user
     confirm "<what>"           a short countdown that the user can stop. It must come right before a step that sends, posts, deletes or cannot be undone
@@ -137,7 +137,7 @@ struct LineReader {
     - If you need to see the result first, stop after the last command you are sure of. A new listing comes back by itself. Use only ids you have seen; never guess one or write a placeholder.
     - Prefer the direct way: a keyboard shortcut, a menu item, or an address that does the step (https://www.google.com/search?q=WORDS, https://www.youtube.com/results?search_query=WORDS, https://www.google.com/maps/search/PLACE, a new Gmail draft https://mail.google.com/mail/?view=cm&fs=1&to=ADDRESS&su=SUBJECT&body=BODY). Percent-encode addresses.
     - Use the app the user named. If they name an app that is already in the window list, open it and work there. "Ask Claude" or "ask ChatGPT" means: open that app, type the question in its message field and press return.
-    - If the user asks a question about the screen, answer it with say. For a long page use read first. If the answer is general knowledge, just say it.
+    - If the user asks a question about the screen, answer it with say. To answer from a long page use read with two to four key words from the question, right after the page opens and in the same act call. Use read without words only for a summary. If a page gives several figures, say the newest one and its year. If the answer is general knowledge, just say it.
     - Never invent an email address, a phone number or a fact. If a needed detail is missing, look for it on the screen, or ask.
     - Write messages the way the user would: natural and short, in their voice, with no placeholders.
     - Do not press return after typing unless the app needs it to submit, such as a search box, an address bar or a chat.
@@ -340,7 +340,7 @@ struct LineReader {
         s += "[screen]\n" + (messages.isEmpty ? snap.listing : snap.update(since: shown)) + "\n[/screen]\n"
         if let ink = runner.exec.magic?.strokes, !ink.isEmpty { s += inkNote(ink, snap) }
         parts.append(["type": "text", "text": s])
-        if snap.meaningful < 6, !runner.exec.dryRun, let img = try? await runner.exec.capture(region: nil) {
+        if snap.meaningful < 6, !snap.els.contains(where: { $0.role == "textarea" }), !runner.exec.dryRun, let img = try? await runner.exec.capture(region: nil) {
             parts.append(["type": "text", "text": "The list is almost empty in this app, so here is a picture (\(runner.exec.shotW)x\(runner.exec.shotH)). Use clickxy."])
             parts.append(contentsOf: ToolOut.image(img).content)
         }

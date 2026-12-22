@@ -50,13 +50,13 @@ import AppKit
         if let m = t.wholeMatch(of: /(?:scroll|page|go|move) (up|down|left|right)(?: (a little|a bit|a little bit|a lot|slightly|more|some more|once|twice|all the way))?(?: (?:the|this) page)?/) {
             if m.1 == "left" || m.1 == "right", !t.hasPrefix("scroll") { return nil }
             let n: Double = switch m.2 { case "a little", "a bit", "a little bit", "slightly": 0.35; case "a lot": 3; case "twice": 2; default: 0.9 }
-            if m.2 == "all the way" { return .keys(m.1 == "up" ? "cmd+up" : "cmd+down", m.1 == "up" ? "Top" : "Bottom") }
+            if m.2 == "all the way" { return .scroll(String(m.1), 99) }
             return .scroll(String(m.1), n)
         }
         if let m = t.wholeMatch(of: /scroll (up|down) (\w+) (?:pages?|times?|screens?)/), let n = numbers[String(m.2)] ?? Double(m.2) { return .scroll(String(m.1), min(20, n)) }
         if t.wholeMatch(of: /(?:scroll|go|jump|take me)(?: back)?(?: up| down)? to the (?:very )?(top|bottom|end|start|beginning)(?: of (?:the|this) (?:page|document|list))?/) != nil {
             let up = t.contains("top") || t.contains("start") || t.contains("beginning")
-            return .keys(up ? "cmd+up" : "cmd+down", up ? "Top" : "Bottom")
+            return .scroll(up ? "up" : "down", 99)
         }
 
         let web = browsers.contains { bundle.hasPrefix($0) }

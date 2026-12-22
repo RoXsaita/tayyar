@@ -566,7 +566,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
 
     /// After a stop: release the mouse button and every modifier.
     func releaseAll() {
-        let wasDry = dryRun; dryRun = false; defer { dryRun = wasDry }
+        if dryRun { return }
         if mouseIsDown { post(mouse(.leftMouseUp, at: cursor(), flags: [])); mouseIsDown = false }
         for code: CGKeyCode in [55, 56, 58, 59, 63] { post(keyEvent(code, down: false, flags: [])) }
     }

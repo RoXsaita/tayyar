@@ -15,7 +15,7 @@ enum Cmd: Equatable {
     case drag(Target, Target)
     case window(Int, String)
     case find(String)
-    case read
+    case read(String)
     case look
     case point(Int, String)
     case confirm(String)
@@ -66,7 +66,7 @@ enum Cmd: Equatable {
             guard words.count >= 2, let i = Int(words[0].drop { !$0.isNumber }) else { throw ToolFail("window needs an id such as w2 and a place.") }
             return .window(i, words[1].lowercased())
         case "find": return .find(try needText())
-        case "read": return .read
+        case "read": return .read(rest.isEmpty ? "" : unquote(rest))
         case "look": return .look
         case "point":
             guard let w = words.first, let i = elID(w) else { throw ToolFail("point needs an id.") }
@@ -195,12 +195,14 @@ enum Guard {
                 last = now
             }
         case .page(let pid, let before, let host):
-            await exec.pageLoaded(pid: pid, before: before, host: host)
+            await exec.pageLoaded(pid: pid, before: before, host: host, reader: reader)
         }
     }
 
     /// The listing after the last step, when the window has stopped changing.
+    var testScreen: Snapshot?            // self-tests: never read the real screen
     func freshSnapshot(cap: Double = 1.0) async -> Snapshot {
+        if let t = testScreen { return t }
         await settle()
         let t0 = Date()
         var s = await reader.snapshot()
@@ -331,7 +333,7 @@ enum Guard {
             var frame = snap.windowFrame
             if let i { let e = try el(i); frame = await reader.locate(e, window: .zero) ?? e.frame }
             hud.show("◆ Scroll \(dir)", heard)
-            await exec.scroll(dir, pages: max(0.1, min(30, pages)), in: frame)
+            await exec.scroll(dir, pages: max(0.1, min(99, pages)), in: frame)
             owed = .quick
             return "OK"
         case .drag(let a, let b):
@@ -358,10 +360,15 @@ enum Guard {
             let hits = await reader.find(q, pid: front?.processIdentifier ?? 0)
             for h in hits { known[h.id] = h }
             return hits.isEmpty ? "Nothing in this window has \"\(q)\"." : "Found (some can be out of view; click brings them into view):\n" + hits.map(\.line).joined(separator: "\n")
-        case .read:
+        case .read(let about):
             hud.show("◆ Reading", heard)
             await settle()
-            let t = await reader.readAll(pid: front?.processIdentifier ?? 0)
+            var t = await reader.readAll(pid: front?.processIdentifier ?? 0, max: about.isEmpty ? 14_000 : 400_000)
+            if !about.isEmpty {
+                let p = ScreenReader.passages(t, about: about)
+                if p.isEmpty { return t.isEmpty ? "No text could be read here. Use look." : "No passage in this window has those words. Try other words, or read without words." }
+                t = p
+            }
             return t.isEmpty ? "No text could be read here. Use look." : "[text of the window]\n\(t)\n[/text]"
         case .look:
             hud.show("◆ Looking", heard)
@@ -435,6 +442,7 @@ enum Guard {
     private func set(_ i: Int, _ text: String) async throws -> String {
         let e = try el(i)
         if e.secure { throw ToolFail("This is a password field. Tayyar does not type passwords. Tell the user to type it.") }
+        if e.role == "popup" { return try await setPopup(i, e, text) }
         guard ["field", "textarea", "combo", "searchfield"].contains(e.role) else { throw ToolFail("e\(i) is a \(e.role), not a field. Click it first, then use type.") }
         // The list can show a shortened value, so the length comes from the field itself, now.
         let length = exec.dryRun ? e.value.count : max(e.value.count, await reader.valueLength(e.ax))
@@ -457,6 +465,30 @@ enum Guard {
         if text.isEmpty { await exec.press(parseCombo("backspace")!) } else { exec.magic?.say("⌨︎  " + String(text.prefix(60))); await exec.typeText(text) }
         owed = .quick
         return "OK"
+    }
+
+    /// Picks an option of a pop-up button: opens it, types the option's name, Return, then checks the new value.
+    private func setPopup(_ i: Int, _ e: El, _ text: String) async throws -> String {
+        try await gate(Guard.worst([e.label, text]))
+        hud.show("◆ \(e.label.isEmpty ? "Choose" : String(e.label.prefix(40)))", text)
+        if exec.dryRun { exec.trace.append("set e\(i) \(text)"); return "OK" }
+        func now() async -> String { ScreenReader.clean(await reader.value(e.ax), 100) }
+        let want = text.lowercased()
+        if await now().lowercased() == want { return "OK" }
+        let p = try await place(.id(i))
+        await exec.click(at: p, button: .left, count: 1, flags: [])
+        try? await Task.sleep(nanoseconds: 220_000_000)
+        if stopped { throw UserStopped() }
+        await exec.typeText(String(text.prefix(40)))
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        await exec.press(parseCombo("return")!)
+        var v = ""
+        for _ in 0..<16 {           // the menu closes with a short fade, and swallows clicks until then
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            v = await now()
+            if v.lowercased().contains(want) { try? await Task.sleep(nanoseconds: 120_000_000); owed = .quick; return "OK" }
+        }
+        throw ToolFail("The pop-up e\(i) shows \"\(v)\" now, not \"\(text)\". Click it, look at the options, then click one.")
     }
 
     private func key(_ k: String) async throws -> String {
@@ -506,6 +538,13 @@ extension Executor {
         let p = CGPoint(x: area.midX, y: area.midY)
         if !area.insetBy(dx: 8, dy: 8).contains(cursor()) || !area.isEmpty { await moveTo(p, dragging: false) }
         let vertical = dir == "up" || dir == "down"
+        if pages >= 50 {            // all the way
+            for _ in 0..<14 where !stopped {
+                post(CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: dir == "up" ? 60_000 : dir == "down" ? -60_000 : 0, wheel2: dir == "left" ? 60_000 : dir == "right" ? -60_000 : 0, wheel3: 0))
+                try? await Task.sleep(nanoseconds: 12_000_000)
+            }
+            return
+        }
         var left = (vertical ? area.height : area.width) * 0.82 * pages
         let sign: Double = dir == "up" || dir == "left" ? 1 : -1
         while left > 1 && !stopped {
@@ -539,7 +578,7 @@ extension Executor {
         return (browser?.processIdentifier, before, url.host ?? "")
     }
 
-    func pageLoaded(pid: pid_t?, before: String?, host: String) async {
+    func pageLoaded(pid: pid_t?, before: String?, host: String, reader r: ScreenReader) async {
         let t0 = Date()
         guard let pid else { await settle(cap: 4, frames: 4, minTime: 0.6); return }
         var changed = false
@@ -547,7 +586,17 @@ extension Executor {
             try? await Task.sleep(nanoseconds: 50_000_000)
             guard let now = Executor.windowTitle(pid: pid) else { break }
             if now != before { changed = true }
-            if changed && !Executor.loadingTitle(now, host: host) { break }
+            if changed && !Executor.loadingTitle(now, host: host) {
+                // The title comes before the page. Wait for the page itself, but not for its last pictures.
+                func bare(_ h: String) -> String { h.hasPrefix("www.") ? String(h.dropFirst(4)) : h }
+                let t1 = Date()
+                while Date().timeIntervalSince(t1) < 2.5 && !stopped {
+                    // Another host is a redirect: accept it after a second.
+                    if let p = await r.page(pid: pid), p.loaded, !p.host.isEmpty, bare(p.host).hasSuffix(bare(host)) || Date().timeIntervalSince(t1) > 1 { break }
+                    try? await Task.sleep(nanoseconds: 60_000_000)
+                }
+                break
+            }
         }
         Log.write(String(format: "page ready after %.2fs", Date().timeIntervalSince(t0)))
     }
