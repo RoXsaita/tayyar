@@ -49,6 +49,7 @@ struct Snapshot {
     var loading = false
     var ms = 0
     var at = Date()
+    var raw: String?              // tests: a ready listing
 
     var meaningful: Int { els.filter { !$0.label.isEmpty || !$0.value.isEmpty }.count }
 
@@ -69,7 +70,26 @@ struct Snapshot {
         return s
     }
 
-    var listing: String { header + "\n" + els.map(\.line).joined(separator: "\n") + footer }
+    var listing: String { raw ?? header + "\n" + els.map(\.line).joined(separator: "\n") + footer }
+
+    /// Keeps the listing short: first long texts get shorter, then plain texts in the middle go. Things to press always stay.
+    mutating func fit(_ limit: Int = 9000) {
+        func size() -> Int { els.reduce(0) { $0 + $1.line.count + 1 } }
+        for cut in [110, 60] where size() > limit {
+            els = els.map { e in
+                guard !e.interactive, e.label.count > cut else { return e }
+                return El(id: e.id, ax: e.ax, role: e.role, label: String(e.label.prefix(cut)) + "…", value: e.value, frame: e.frame, state: e.state, secure: e.secure, interactive: false)
+            }
+            truncated = true
+        }
+        var over = size() - limit
+        guard over > 0 else { return }
+        // Plain text nearest to the middle of the list goes first: the ends hold titles and the newest lines.
+        let mid = els.count / 2
+        var drop = Set<Int>()
+        for i in els.indices.sorted(by: { abs($0 - mid) < abs($1 - mid) }) where !els[i].interactive && over > 0 { drop.insert(i); over -= els[i].line.count + 1 }
+        els = els.enumerated().filter { !drop.contains($0.offset) }.map(\.element)
+    }
 
     /// A value that changes when the visible screen changes.
     var signature: Int {
@@ -207,7 +227,7 @@ final class ScreenReader {
 
     // MARK: snapshot
 
-    func snapshot(budget: Double = 0.35, cap: Int = 260) async -> Snapshot {
+    func snapshot(budget: Double = 0.35, cap: Int = 650) async -> Snapshot {
         let front = await MainActor.run { NSWorkspace.shared.frontmostApplication }
         let regular = await MainActor.run { NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isHidden } }
         return await withCheckedContinuation { c in
@@ -234,8 +254,13 @@ final class ScreenReader {
     static let rowRoles: Set<String> = ["AXRow", "AXCell", "AXOutlineRow"]
     static let listRoles: Set<String> = ["AXTable", "AXOutline", "AXList", "AXBrowser", "AXContentList"]
 
+    /// Text from apps and pages cannot open or close the app's own [screen] and [text] marks.
+    static func neutral(_ s: String) -> String {
+        s.replacingOccurrences(of: #"\[(\s*/?\s*(?:screen|text))"#, with: "($1", options: [.regularExpression, .caseInsensitive])
+    }
+
     static func clean(_ s: String, _ max: Int) -> String {
-        var t = s.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\"", with: "'")
+        var t = neutral(String(s.prefix(4000))).replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\"", with: "'")
             .replacingOccurrences(of: "\u{200e}", with: "").replacingOccurrences(of: "\u{200f}", with: "").replacingOccurrences(of: "\u{fffc}", with: "")
         while t.contains("  ") { t = t.replacingOccurrences(of: "  ", with: " ") }
         t = t.trimmingCharacters(in: .whitespaces)
@@ -283,6 +308,7 @@ final class ScreenReader {
         }
         if let win { visit(win, &walk, parent: "", depth: 0, clip: clip) }
         s.els = walk.els; s.below = walk.below; s.truncated = walk.cut; s.url = walk.url; s.loading = walk.loading
+        s.fit()
         s.ms = Int(Date().timeIntervalSince(t0) * 1000); s.at = Date()
         return s
     }
@@ -307,7 +333,7 @@ final class ScreenReader {
         var clipNow = clip
         if hasFrame, n.role == "AXScrollArea" || n.role == "AXWebArea" { let i = clip.intersection(n.frame); if !i.isNull { clipNow = i } }
         if n.role == "AXWebArea" {
-            if w.url.isEmpty, let u = ScreenReader.attr(el, "AXURL") as? URL { w.url = String(u.absoluteString.prefix(160)) }
+            if w.url.isEmpty, let u = ScreenReader.attr(el, "AXURL") as? URL { w.url = ScreenReader.clean(u.absoluteString, 160) }
             if let l = ScreenReader.attr(el, "AXLoaded") as? Bool, !l { w.loading = true }
         }
         if n.role == "AXMenuBar" { return }
@@ -356,6 +382,11 @@ final class ScreenReader {
 
         if n.role == "AXStaticText" || n.role == "AXHeading" {
             let t = ScreenReader.clean(n.valueText.isEmpty ? (n.title.isEmpty ? n.desc : n.title) : n.valueText, 200)
+            // Pieces of one line of text (a bold word, a link's end) become one line here too.
+            if n.role == "AXStaticText", let l = w.els.last, l.role == "text", l.label.count + t.count < 190, abs(l.frame.midY - n.frame.midY) < 4, n.frame.minX >= l.frame.minX {
+                w.els[w.els.count - 1] = El(id: l.id, ax: l.ax, role: "text", label: l.label + " " + t, value: "", frame: l.frame.union(n.frame), state: [], secure: false, interactive: false)
+                return
+            }
             if !t.isEmpty, !(parent.contains(t)), t.count > 1 || t.first?.isLetter == true || t.first?.isNumber == true {
                 w.els.append(El(id: id(for: el), ax: el, role: n.role == "AXHeading" ? "heading" : "text", label: t, value: "", frame: n.frame, state: [], secure: false, interactive: false))
             }
@@ -439,7 +470,7 @@ final class ScreenReader {
                     if !t.isEmpty, t != last { out += t + "\n"; last = t }
                     return out.count < max
                 }
-                c.resume(returning: String(out.prefix(max)))
+                c.resume(returning: ScreenReader.neutral(String(out.prefix(max))))
             }
         }
     }
@@ -478,13 +509,13 @@ final class ScreenReader {
         }
     }
 
-    struct Focus { var role = "", secure = false, value = "" }
+    struct Focus { var role = "", secure = false, value = "", label = "" }
     func focus(pid: pid_t) async -> Focus? {
         await onQueue {
             let ax = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(ax, 0.25)
             guard let f = ScreenReader.element(ax, kAXFocusedUIElementAttribute as String), let n = ScreenReader.node(f) else { return nil }
-            return Focus(role: n.role, secure: n.subrole == "AXSecureTextField", value: n.valueText)
+            return Focus(role: n.role, secure: n.subrole == "AXSecureTextField", value: n.valueText, label: n.title.isEmpty ? n.desc : n.title)
         }
     }
 
@@ -519,13 +550,49 @@ final class ScreenReader {
         }
     }
 
+    /// The names of what is under a point: the thing itself and the buttons or links around it.
+    func labels(at p: CGPoint) async -> [String] {
+        await onQueue {
+            var top: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &top) == .success else { return [] }
+            var out: [String] = [], a = top
+            for i in 0..<7 {
+                guard let x = a, let n = ScreenReader.node(x) else { break }
+                if ["AXWindow", "AXWebArea", "AXScrollArea"].contains(n.role) { break }
+                let acts = ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton"].contains(n.role)
+                if i == 0 || acts {
+                    var b = 12
+                    let l = !n.title.isEmpty ? n.title : !n.desc.isEmpty ? n.desc : n.role == "AXStaticText" ? n.valueText : acts ? ScreenReader.innerText(n, budget: &b) : ""
+                    if !l.isEmpty { out.append(ScreenReader.clean(l, 100)) }
+                }
+                a = ScreenReader.element(x, kAXParentAttribute as String)
+            }
+            return out
+        }
+    }
+
+    /// The web address of the front page, or "".
+    func address(pid: pid_t) async -> String {
+        await onQueue {
+            let ax = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(ax, 0.25)
+            var a = ScreenReader.element(ax, kAXFocusedUIElementAttribute as String)
+            for _ in 0..<40 {
+                guard let x = a else { break }
+                if ScreenReader.text(x, kAXRoleAttribute as String) == "AXWebArea" { return (ScreenReader.attr(x, "AXURL") as? URL)?.absoluteString ?? "" }
+                a = ScreenReader.element(x, kAXParentAttribute as String)
+            }
+            return ""
+        }
+    }
+
     func press(_ el: AXUIElement) async -> Bool { await onQueue { AXUIElementPerformAction(el, kAXPressAction as CFString) == .success } }
 
     // MARK: menus
 
-    enum MenuResult { case pressed(String), disabled(String), missing([String]) }
+    enum MenuResult { case found(AXUIElement, String), disabled(String), missing([String]) }
 
-    /// Presses an item of the front app's menu bar: "File > Export as PDF".
+    /// Finds an item of the front app's menu bar: "File > Export as PDF". The caller checks its real title, then presses it.
     func menu(_ path: [String], pid: pid_t) async -> MenuResult {
         await onQueue {
             let ax = AXUIElementCreateApplication(pid)
@@ -541,8 +608,7 @@ final class ScreenReader {
                 }
                 if i == path.count - 1 {
                     if let on = ScreenReader.attr(hit.0, kAXEnabledAttribute as String) as? Bool, !on { return .disabled(hit.1) }
-                    AXUIElementPerformAction(hit.0, kAXPressAction as CFString)
-                    return .pressed(hit.1)
+                    return .found(hit.0, hit.1)
                 }
                 let sub = (ScreenReader.attr(hit.0, kAXChildrenAttribute as String) as? [AXUIElement])?.first
                 level = sub.flatMap { ScreenReader.attr($0, kAXChildrenAttribute as String) as? [AXUIElement] } ?? []

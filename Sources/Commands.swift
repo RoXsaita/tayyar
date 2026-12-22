@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 
 /// One step, as the model writes it: one line of text.
 enum Cmd: Equatable {
@@ -117,6 +118,28 @@ enum Guard {
         return .free
     }
 
+    static func worst(_ labels: [String]) -> Level {
+        var out = Level.free
+        for l in labels { switch label(l) { case .never(let w): return .never(w); case .countdown(let w): out = .countdown(w); case .free: break } }
+        return out
+    }
+
+    /// The kind of a risky step. A countdown for "Send the email" does not cover a Delete button.
+    static func kind(_ s: String) -> String? {
+        let t = s.lowercased()
+        for (k, w) in [("delete", ["delet", "trash", "remov", "eras", "empty", "discard", " bin", "⌘⌫", "حذف"]), ("send", ["send", "post", "publish", "submit", "tweet", "repl", "message", "share", "invite", "⌘↩", "⇧⌘d", "إرسال", "ارسال", "نشر"]),
+                       ("run", ["run", "terminal", "command"]), ("close", ["close", "quit"])] where w.contains(where: { (" " + t).contains($0) }) { return k }
+        return nil
+    }
+    static func sameKind(_ confirmed: String, _ step: String) -> Bool {
+        guard let a = kind(step) else { return confirmed.lowercased().contains(step.lowercased().prefix(12)) }
+        return kind(confirmed) == a
+    }
+
+    /// Apps and sites where Return in the message field sends the message to a person.
+    static let chats: Set<String> = ["com.apple.MobileSMS", "net.whatsapp.WhatsApp", "com.tinyspeck.slackmacgap", "ru.keepcoder.Telegram", "com.tdesktop.Telegram", "com.hnc.Discord", "com.microsoft.teams2", "com.facebook.archon", "org.whispersystems.signal-desktop"]
+    static let chatSites = ["web.whatsapp.com", "instagram.com/direct", "messenger.com", "facebook.com/messages", "linkedin.com/messaging", "app.slack.com", "web.telegram.org", "teams.microsoft.com", "discord.com/channels", "x.com/messages", "x.com/i/chat"]
+
     static let terminals: Set<String> = ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty", "net.kovidgoyal.kitty"]
 }
 
@@ -128,7 +151,9 @@ enum Guard {
     var known: [Int: El] = [:]            // every element the model has seen in this conversation
     var snap = Snapshot()                 // the latest listing
     var stopped: Bool { get { exec.stopped } set { exec.stopped = newValue } }
-    var confirmed = false                 // the user let the countdown pass; good for the next risky step only
+    var confirmed: (text: String, at: Date)?      // the countdown that the user let pass
+    private var pass: String?                     // that countdown, while the very next action runs
+    var isListening: () -> Bool = { false }       // the user is talking: a countdown waits
     var countdownSeconds = 3.0
     var countdownActive = false, countdownStopped = false
     var heard = ""
@@ -142,7 +167,7 @@ enum Guard {
     init(exec: Executor, reader: ScreenReader, hud: HUD) { self.exec = exec; self.reader = reader; self.hud = hud }
 
     func learn(_ s: Snapshot) { snap = s; for e in s.els { known[e.id] = e } }
-    func forget() { known = [:]; snap = Snapshot(); owed = .none; confirmed = false }
+    func forget() { known = [:]; snap = Snapshot(); owed = .none; confirmed = nil }
 
     var front: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 
@@ -198,16 +223,22 @@ enum Guard {
         countdownActive = true; countdownStopped = false
         defer { countdownActive = false }
         hud.countdownSeconds = countdownSeconds
-        let t0 = Date()
+        var t0 = Date()
         var shown = -1
         while Date().timeIntervalSince(t0) < countdownSeconds {
-            if countdownStopped || stopped || Task.isCancelled { Log.write("countdown stopped: \(what)"); throw UserStopped() }
+            if countdownStopped || stopped || Task.isCancelled { Log.write("countdown stopped"); throw UserStopped() }
+            if isListening() {                    // new words may change the step: start the countdown again after them
+                if shown != -2 { shown = -2; hud.show("● Listening", "\(what) waits for you") }
+                t0 = Date()
+                try? await Task.sleep(nanoseconds: 40_000_000)
+                continue
+            }
             let left = Int((countdownSeconds - Date().timeIntervalSince(t0)).rounded(.up))
             if left != shown { shown = left; hud.show("▲ \(what)", "In \(left)… press Esc to stop") }
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
-        if countdownStopped || stopped { throw UserStopped() }
-        Log.write("countdown passed: \(what)")
+        if countdownStopped || stopped || Task.isCancelled || isListening() { throw UserStopped() }
+        Log.write("countdown passed")
     }
 
     func gate(_ level: Guard.Level) async throws {
@@ -215,16 +246,50 @@ enum Guard {
         case .free: return
         case .never(let what): throw ToolFail("Tayyar never pays or buys. Tell the user to press \"\(what)\" themself.")
         case .countdown(let what):
-            if confirmed { confirmed = false; return }
+            if let p = pass, Guard.sameKind(p, what) { pass = nil; return }
             try await countdown(what)
         }
+    }
+
+    static let password = "This is a password field. Tayyar does not type passwords. Tell the user to type it."
+
+    /// Password fields switch on the system's secure input, also in web pages, so this works when the focus cannot be read.
+    func gatePassword() async throws {
+        if exec.dryRun { return }
+        if IsSecureEventInputEnabled() { throw ToolFail(Runner.password) }
+        for _ in 0..<3 {
+            if let f = await reader.focus(pid: front?.processIdentifier ?? 0) { if f.secure { throw ToolFail(Runner.password) }; return }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        if IsSecureEventInputEnabled() { throw ToolFail(Runner.password) }
+    }
+
+    func gateTyping(_ t: String) async throws {
+        try await gatePassword()
+        if t.contains(where: \.isNewline) { try await gateReturn() }
+    }
+
+    /// Return runs a command in a terminal, sends a message in a chat, and presses the button that has the focus.
+    func gateReturn() async throws {
+        if exec.dryRun { return }
+        let bundle = front?.bundleIdentifier ?? ""
+        if Guard.terminals.contains(bundle) { try await gate(.countdown("Run in Terminal")); return }
+        let f = await reader.focus(pid: front?.processIdentifier ?? 0)
+        let url = await reader.address(pid: front?.processIdentifier ?? 0)
+        if Guard.chats.contains(bundle) || Guard.chatSites.contains(where: { url.contains($0) }), f == nil || f!.role == "AXTextArea" { try await gate(.countdown("Send the message")); return }
+        if let f, ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(f.role) { try await gate(Guard.label(f.label)) }
     }
 
     // MARK: run
 
     func run(_ c: Cmd) async throws -> String {
         if stopped { throw UserStopped() }
-        if c.isAction { await settle(); if stopped { throw UserStopped() } }
+        if c.isAction {
+            await settle(); if stopped { throw UserStopped() }
+            pass = confirmed.flatMap { Date().timeIntervalSince($0.at) < 6 ? $0.text : nil }
+            confirmed = nil
+        }
+        defer { if c.isAction { pass = nil } }
         lastWasClick = false
         switch c {
         case .open(let n):
@@ -241,9 +306,7 @@ enum Guard {
         case .click(let t, let count, let right): return try await click(t, count, right)
         case .set(let i, let text): return try await set(i, text)
         case .type(let t):
-            let f = await reader.focus(pid: front?.processIdentifier ?? 0)
-            if f?.secure == true { throw ToolFail("This is a password field. Tayyar does not type passwords. Tell the user to type it.") }
-            if let b = front?.bundleIdentifier, Guard.terminals.contains(b), t.contains("\n") { try await gate(.countdown("Run in Terminal")) }
+            try await gateTyping(t)
             let text = Executor.calcFix(t, frontBundle: front?.bundleIdentifier)
             hud.show("◆ Typing", String(text.prefix(90)))
             exec.magic?.say("⌨︎  " + String(text.prefix(60)))
@@ -254,11 +317,13 @@ enum Guard {
         case .key(let k): return try await key(k)
         case .menu(let path):
             guard let pid = front?.processIdentifier, !path.isEmpty else { throw ToolFail("menu needs a path such as File > Save.") }
-            try await gate(Guard.label(path.last!))
             hud.show("◆ " + path.joined(separator: " › "), heard)
-            if exec.dryRun { exec.trace.append("menu \(path)"); return "OK" }
+            if exec.dryRun { try await gate(Guard.label(path.last!)); exec.trace.append("menu \(path)"); return "OK" }
             switch await reader.menu(path, pid: pid) {
-            case .pressed: owed = .quick; return "OK"
+            case .found(let item, let title):
+                try await gate(Guard.label(title))
+                guard await reader.press(item) else { throw ToolFail("The menu item \"\(title)\" did not react.") }
+                owed = .quick; return "OK"
             case .disabled(let t): throw ToolFail("The menu item \"\(t)\" is grey now.")
             case .missing(let have): throw ToolFail("No such menu item. Here are the items at that level: " + have.prefix(40).joined(separator: ", "))
             }
@@ -310,7 +375,7 @@ enum Guard {
             return "OK"
         case .confirm(let what):
             try await countdown(what)
-            confirmed = true
+            confirmed = (what, Date())
             return "The user let it pass."
         case .ask, .say: return "OK"
         }
@@ -337,27 +402,30 @@ enum Guard {
     }
 
     private func click(_ t: Cmd.Target, _ count: Int, _ right: Bool) async throws -> String {
-        var name = ""
+        var name = "", labels: [String] = []
         if case .id(let i) = t {
             let e = try el(i)
             name = e.label
             if e.state.contains("disabled") { throw ToolFail("e\(i) \"\(e.label)\" is disabled now.") }
-            if !right, !["row", "text", "heading", "field", "textarea"].contains(e.role) { try await gate(Guard.label(e.label)) }
+            if !["field", "textarea"].contains(e.role) { labels.append(e.label) }
         }
         hud.show("◆ " + (right ? "Right-click" : count == 2 ? "Double-click" : "Click") + (name.isEmpty ? "" : " “\(name.prefix(44))”"), heard)
-        if exec.dryRun { exec.trace.append("click \(t) x\(count)\(right ? " right" : "")"); lastWasClick = true; return "OK" }
+        if exec.dryRun { try await gate(Guard.worst(right ? [] : labels)); exec.trace.append("click \(t) x\(count)\(right ? " right" : "")"); lastWasClick = true; return "OK" }
         var p = try await place(t)
         if case .id(let i) = t {
             let e = known[i]!
             let sees = await reader.hits(e.ax, at: p)
             if !exec.screen.contains(p) || !sees {
                 // Something covers it, or it is off the screen: press it through accessibility.
+                if !right { try await gate(Guard.worst(labels)) }
                 if count == 1, !right, await reader.press(e.ax) { owed = .quick; lastWasClick = true; return "OK" }
                 guard exec.screen.contains(p) else { throw ToolFail("e\(i) is off the screen and cannot be pressed.") }
             }
             // Wide rows: click near the start, where the name is, not on an empty middle.
             if e.role == "row", e.frame.width > 500, let f = await reader.locate(e, window: snap.windowFrame) { p.x = f.minX + min(f.width * 0.45, 420) }
         }
+        // The safety check looks at what is really at this place now, also for plain points, rows and texts.
+        if !right { try await gate(Guard.worst(labels + (await reader.labels(at: p)))) }
         exec.magic?.say(right ? "Right-click" : count == 2 ? "Double-click" : "Click")
         await exec.click(at: p, button: right ? .right : .left, count: count, flags: [])
         owed = .quick; lastWasClick = true
@@ -373,13 +441,16 @@ enum Guard {
         if exec.dryRun { exec.trace.append("set e\(i) \(text)"); return "OK" }
         let p = try await place(.id(i))
         await exec.click(at: p, button: .left, count: 1, flags: [])
-        for _ in 0..<10 {           // until the field has the focus
+        var inField = false
+        for _ in 0..<14 {           // until the field has the focus
             try? await Task.sleep(nanoseconds: 25_000_000)
             if let f = await reader.focus(pid: front?.processIdentifier ?? 0) {
-                if f.secure { throw ToolFail("This is a password field. Tayyar does not type passwords.") }
-                if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(f.role) { break }
+                if f.secure { throw ToolFail(Runner.password) }
+                if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(f.role) { inField = true; break }
             }
         }
+        guard inField else { throw ToolFail("The field e\(i) did not take the focus. Click it, look, then use type.") }
+        try await gateTyping(text)
         await exec.press(parseCombo("cmd+a")!)
         if text.isEmpty { await exec.press(parseCombo("backspace")!) } else { exec.magic?.say("⌨︎  " + String(text.prefix(60))); await exec.typeText(text) }
         owed = .quick
@@ -397,7 +468,14 @@ enum Guard {
         }
         let bundle = front?.bundleIdentifier ?? ""
         if combos.contains(where: isRiskyCombo) { try await gate(.countdown("Press \(prettyKeys(t))")) }
-        if Guard.terminals.contains(bundle), combos.contains(where: { $0.code == 36 || $0.code == 76 }) { try await gate(.countdown("Run in Terminal")) }
+        // Return, and what a terminal takes as Return or as a paste that can hold one.
+        let enter = combos.contains { [36, 76].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskCommand) && !$0.flags.contains(.maskShift) }
+        let spaceKey = combos.contains { $0.code == 49 && $0.flags.isEmpty }
+        let termEnter = Guard.terminals.contains(bundle) && combos.contains { c in
+            (c.flags.contains(.maskControl) && [46, 38, 31].contains(Int(c.code ?? 0))) || (c.flags.contains(.maskCommand) && c.code == 9) || [36, 76].contains(Int(c.code ?? 0)) }
+        if termEnter { try await gate(.countdown("Run in Terminal")) }
+        else if enter || spaceKey { try await gateReturn() }
+        if combos.contains(where: { $0.char != nil || ($0.flags.isEmpty && $0.code.map { $0 < 48 } == true && $0.code != 36) }) { try await gatePassword() }
         if combos.contains(where: { $0.flags.contains(.maskCommand) && $0.code == 12 }) { try await gate(.countdown("Quit \(front?.localizedName ?? "the app")")) }
         // In Calculator, Return after a sum that ended in "=" repeats the last operation and spoils the result.
         if exec.calcHasResult, bundle == "com.apple.calculator", combos.count == 1, combos[0].flags.isEmpty, [36, 76, 24].contains(Int(combos[0].code ?? 0)) { return "OK" }

@@ -49,6 +49,7 @@ import SwiftUI
             if self.esc.tap == nil && !self.esc.start() { return (false, "The Esc stop key cannot start. Allow Accessibility for Tayyar.") }
             return (true, "")
         }
+        runner.isListening = { [weak self] in guard let self else { return false }; return self.listening || !self.listener.finished }
         makeListener()
         makeMenu()
 
