@@ -30,7 +30,7 @@ A voice pilot for the Mac. You hold a key and talk; it reads the front window, p
 
 ## Files
 
-`Brain.swift` conversation, early requests, stream, task loop · `Commands.swift` commands, safety rules, runner · `Screen.swift` window as text, menus, windows, find, read · `Instant.swift` · `Speech.swift` · `Executor.swift` mouse, keys, apps, links, pictures · `Settings.swift` window and type box · `HUD.swift`, `Magic.swift` caption and pointer · `Input.swift` hot keys, Esc and take-over watcher · `main.swift` app and test commands.
+`Brain.swift` conversation, early requests, stream, task loop · `Commands.swift` commands, safety rules, runner · `Screen.swift` window as text, menus, windows, find, read · `Instant.swift` · `Speech.swift` · `Executor.swift` mouse, keys, apps, links, pictures · `Settings.swift` window · `TypeBox.swift` typing card and first-key catcher · `Brand.swift` colours, font, signs, live words · `Stage.swift` the one overlay window · `HUD.swift` the card · `Magic.swift` pointer and action motion · `Film.swift` draws every state to a movie without the screen (`Tayyar --film OUT.mov --stills DIR`) · `Input.swift` hot keys, Esc and take-over watcher · `main.swift` app and test commands.
 
 The conversation is append-only: the API rejects thinking blocks when an earlier message changed.
 
@@ -59,3 +59,5 @@ Ideas, not code, from open source projects: Tandem (`Piyusinha/open-skydive-alte
 - One display (the main one).
 - Apps that give no accessibility list (some games and canvases) need pictures and are slower.
 - Arabic speech needs a one-time model download from Apple.
+
+The letters are IBM Plex Sans Arabic, SIL Open Font License (`Resources/fonts/IBM-Plex-Sans-Arabic-OFL.txt`).
