@@ -313,7 +313,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
               let p = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else { return false }
         let id = Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String
         return ["com.apple.keylayout.US", "com.apple.keylayout.ABC", "com.apple.keylayout.USExtended",
-                "com.apple.keylayout.British", "com.apple.keylayout.British-PC"].contains(id)
+                "com.apple.keylayout.British", "com.apple.keylayout.British-PC", "com.apple.keylayout.PolishPro"].contains(id)
     }
 
     /// Types text one character per key event. On a US/ABC layout, ASCII characters use their real key code
