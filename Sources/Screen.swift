@@ -93,8 +93,9 @@ struct Snapshot {
         for cut in [80, 48] where size() > limit * 3 / 2 {
             els = els.map { e in
                 guard e.interactive, e.label.count > cut else { return e }
-                return El(id: e.id, ax: e.ax, role: e.role, label: String(e.label.prefix(cut)) + "…", value: String(e.value.prefix(120)), frame: e.frame, state: e.state, secure: e.secure, interactive: true)
+                return El(id: e.id, ax: e.ax, role: e.role, label: String(e.label.prefix(cut)) + "…", value: e.value, frame: e.frame, state: e.state, secure: e.secure, interactive: true)
             }
+            truncated = true
         }
         var over = size() - limit
         guard over > 0 else { return }
@@ -583,6 +584,11 @@ final class ScreenReader {
             }
             return out
         }
+    }
+
+    /// The real length of a field's text now.
+    func valueLength(_ el: AXUIElement) async -> Int {
+        await onQueue { (ScreenReader.attr(el, kAXNumberOfCharactersAttribute as String) as? Int) ?? ScreenReader.node(el)?.valueText.count ?? 0 }
     }
 
     /// The web address of the front page, or "".

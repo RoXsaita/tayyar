@@ -436,7 +436,9 @@ enum Guard {
         let e = try el(i)
         if e.secure { throw ToolFail("This is a password field. Tayyar does not type passwords. Tell the user to type it.") }
         guard ["field", "textarea", "combo", "searchfield"].contains(e.role) else { throw ToolFail("e\(i) is a \(e.role), not a field. Click it first, then use type.") }
-        if e.role == "textarea" && e.value.count > 150 { throw ToolFail("e\(i) already has a long text, and set would replace all of it. Click it and use type, or use key cmd+a first if the user wants to replace it.") }
+        // The list can show a shortened value, so the length comes from the field itself, now.
+        let length = exec.dryRun ? e.value.count : max(e.value.count, await reader.valueLength(e.ax))
+        if e.role == "textarea" && length > 150 { throw ToolFail("e\(i) already has a long text, and set would replace all of it. Click it and use type, or use key cmd+a first if the user wants to replace it.") }
         hud.show("◆ Typing", String(text.prefix(90)))
         if exec.dryRun { exec.trace.append("set e\(i) \(text)"); return "OK" }
         let p = try await place(.id(i))
