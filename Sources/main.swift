@@ -374,7 +374,7 @@ if args.count > 1, args[1].hasPrefix("--") {
             if args.contains("--ok") { m.mic = true; m.access = true; m.screen = true; m.signedIn = true }
             m.history = [Past(at: Date(), words: "Open Notes and write a list for the weekend", reply: "The list is in a new note.", seconds: 2.4, cost: 0.006, how: "done"), Past(at: Date(), words: "Scroll down", reply: "Scroll down", seconds: 0.02, cost: 0, how: "instant")]
             let w = NSWindow(contentRect: NSRect(x: -3000, y: 0, width: 600, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
-            let v = NSHostingView(rootView: Panel(m: m, models: App.models)); w.contentView = v
+            let v = NSHostingView(rootView: Panel(m: m, models: App.models).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light)); w.appearance = NSAppearance(named: .aqua); w.contentView = v
             w.layoutIfNeeded(); try? await Task.sleep(nanoseconds: 500_000_000)
             let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2]))

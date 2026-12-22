@@ -31,13 +31,13 @@ import QuartzCore
         p.isOpaque = false
         p.backgroundColor = .clear
         p.ignoresMouseEvents = true
-        p.hasShadow = true
+        p.hasShadow = false       // the system shadow of a clear window shows square corners
         p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         p.appearance = NSAppearance(named: .vibrantDark)
-        let v = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: W, height: H))
-        v.material = .hudWindow; v.state = .active; v.blendingMode = .behindWindow
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: W, height: H))
         v.wantsLayer = true
+        v.layer?.backgroundColor = NSColor(white: 0.07, alpha: 0.95).cgColor       // solid, so the words are easy to read over any window
         v.layer?.cornerRadius = H / 2; v.layer?.masksToBounds = true
         v.layer?.borderWidth = 1; v.layer?.borderColor = NSColor(white: 1, alpha: 0.22).cgColor
         p.contentView = v
@@ -78,7 +78,7 @@ import QuartzCore
         title.cell?.truncatesLastVisibleLine = true
         title.preferredMaxLayoutWidth = W - 102
         body.font = .systemFont(ofSize: 13.5)
-        body.textColor = NSColor(white: 0.78, alpha: 1)
+        body.textColor = NSColor(white: 0.86, alpha: 1)
         body.lineBreakMode = .byTruncatingHead       // live speech: keep the newest words
         for f in [title, body] { f.translatesAutoresizingMaskIntoConstraints = false; v.addSubview(f) }
         NSLayoutConstraint.activate([
@@ -164,7 +164,7 @@ import QuartzCore
     // MARK: show
 
     func show(_ t: String, _ b: String, hideAfter: Double? = nil) {
-        Log.write("hud: \(t.prefix(60)) | \(b.count) characters")
+        Log.write("hud: \(t.prefix(1))", detail: String(t.prefix(80)))
         guard let p = panel else { return }
         let first = t.first.map(String.init) ?? ""
         let s: State = ["●": .listening, "◆": .working, "▲": .countdown, "✓": .done, "✕": .stopped, "■": .stopped, "?": .ask][first] ?? .ready

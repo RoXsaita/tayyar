@@ -205,6 +205,9 @@ import AppKit
             check(p.contains("1,135,300") && p.count < 1500, "passage found, short")
             check(ScreenReader.passages(long, about: "elephants").isEmpty, "no passage")
         }
+        // The log file gets no words from the screen or the user
+        for l in ["read \"salary Lena\"", "find \"Lena\"", "set e2 \"Large\"", "open Lena.app", "menu Window > Private title", "point e1 \"Lena\""] { check(!Brain.quiet(l).contains("Lena") && !Brain.quiet(l).contains("Large") && !Brain.quiet(l).contains("Private"), "quiet: \(l)") }
+        check(Brain.quiet("click e12") == "click e12" && !Brain.quietReason("The field e1 shows \"Lena\" now").contains("Lena") && !Brain.quietReason("Its options are: Lena, Omar").contains("Lena"), "quiet reasons")
         // Payment is never pressed
         do {
             let w = Wire([reply("confirm \"Buy\"\nclick e7\nsay \"Bought.\""), reply("say \"Please press Buy now yourself.\"", id: "t2")])

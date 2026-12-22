@@ -63,9 +63,10 @@ enum Log {
     }()
     static let fmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"; return f }()
 
-    static func write(_ s: String) {
+    /// `detail` can hold words from the screen: it goes to the test console only, never to the file.
+    static func write(_ s: String, detail: String = "") {
         let line = fmt.string(from: Date()) + "  " + s + "\n"
-        if echo { FileHandle.standardError.write(line.data(using: .utf8)!) }
+        if echo { FileHandle.standardError.write((detail.isEmpty ? line : String(line.dropLast()) + "  [" + detail + "]\n").data(using: .utf8)!) }
         if let h = try? FileHandle(forWritingTo: url) {
             h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close()
         } else {

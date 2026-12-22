@@ -39,7 +39,7 @@ Settings file: `~/.config/tayyar/config.json` (keys in `Config.swift`). Sign-in:
 ## Build and test
 
 - `./build.sh` builds to `~/Library/Caches/tayyar-build`; `./build.sh install` copies to `~/Applications`.
-- `Tayyar --selftest` no screen, no network. `python3 tests/make_plans.py && Tayyar --plans --file tests/plans.json` 46 requests to the real model, nothing runs (about $0.11).
+- `Tayyar --selftest` no screen, no network, no input events. `python3 tests/make_plans.py && Tayyar --plans --file tests/plans.json` 46 requests to the real model, nothing runs (about $0.11).
 - `Tayyar --run "words" [--dry]` as if spoken; `" || "` between requests continues the conversation. `--ax [--all]` reading speed. `--stt FILE`. `--status`.
 
 ## Permissions

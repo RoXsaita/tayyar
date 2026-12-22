@@ -289,7 +289,7 @@ struct LineReader {
         do {
             let said = try await instant.run(a, runner: runner)
             let s = Date().timeIntervalSince(wordsAt)
-            Log.write(String(format: "instant %@: %.0f ms after the words", String(describing: a).prefix(60).description, s * 1000))
+            Log.write(String(format: "instant %@: %.0f ms after the words", String(describing: a).prefix { $0 != "(" }.description, s * 1000), detail: String(describing: a).prefix(60).description)
             notes.append("The user said \"\(t)\" and the app did it at once: \(said).")
             hud.show("✓ \(said)", t, hideAfter: 1.4)
             onDone?(t, said, s, 0, "instant")
@@ -589,7 +589,7 @@ struct LineReader {
                 } catch {
                     failed = true
                     let m = (error as? ToolFail)?.msg ?? error.localizedDescription
-                    Log.write("  FAILED \(Brain.quiet(l)): \(m.prefix(160))")
+                    Log.write("  FAILED \(Brain.quiet(l)): \(Brain.quietReason(m))", detail: m)
                     log[k, default: []].append("FAILED: \(Brain.short(l)) -> \(m)")
                 }
             case .end(let r): ended = r
@@ -662,8 +662,11 @@ struct LineReader {
     /// For the log: typed text stays out of it.
     static func quiet(_ l: String) -> String {
         let v = l.prefix { $0 != " " }
-        return ["type", "set", "say", "ask", "url", "confirm"].contains(String(v)) ? "\(v) (\(l.count) characters)" : String(l.prefix(80))
+        // Only commands whose words are never private are logged in full.
+        return ["click", "double", "right", "triple", "clickxy", "key", "scroll", "drag", "window", "look"].contains(String(v)) ? String(l.prefix(80)) : "\(v) (\(l.count) characters)"
     }
+    /// A failure text up to the first name or value from the screen.
+    static func quietReason(_ m: String) -> String { String(m.prefix { $0 != "\"" && $0 != ":" }.prefix(120)) }
     static func firstLines(_ s: String) -> String { String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400)) }
 
     func stopAll() {

@@ -199,16 +199,16 @@ struct Panel: View {
         before = NSWorkspace.shared.frontmostApplication
         let p = panel ?? {
             let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 620, height: 60), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            p.level = .statusBar; p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true
+            p.level = .statusBar; p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             p.appearance = NSAppearance(named: .vibrantDark)
-            let v = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 620, height: 60))
-            v.material = .hudWindow; v.state = .active; v.wantsLayer = true
+            let v = NSView(frame: NSRect(x: 0, y: 0, width: 620, height: 60))
+            v.wantsLayer = true; v.layer?.backgroundColor = NSColor(white: 0.07, alpha: 0.96).cgColor
             v.layer?.cornerRadius = 18; v.layer?.masksToBounds = true; v.layer?.borderWidth = 1; v.layer?.borderColor = NSColor(white: 1, alpha: 0.25).cgColor
             field.frame = NSRect(x: 22, y: 16, width: 576, height: 28)
             field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
             field.font = .systemFont(ofSize: 20); field.textColor = .white
-            field.placeholderString = "What should Tayyar do?"
+            field.placeholderAttributedString = NSAttributedString(string: "What should Tayyar do?", attributes: [.foregroundColor: NSColor(white: 0.66, alpha: 1), .font: NSFont.systemFont(ofSize: 20)])
             field.delegate = self
             v.addSubview(field); p.contentView = v
             panel = p
@@ -224,7 +224,7 @@ struct Panel: View {
 
     func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         if sel == #selector(NSResponder.insertNewline(_:)) {
-            let t = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let t = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
             close()
             if !t.isEmpty { onSubmit?(t) }
             return true

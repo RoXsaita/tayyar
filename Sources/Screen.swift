@@ -661,6 +661,31 @@ final class ScreenReader {
 
     func value(_ el: AXUIElement) async -> String { await onQueue { ScreenReader.node(el)?.valueText ?? "" } }
 
+    /// The items of the menu that this pop-up has open now, with their real names. Empty when it is closed.
+    func openMenu(of el: AXUIElement, at p: CGPoint) async -> [(AXUIElement, String)] {
+        await onQueue {
+            func items(_ menu: AXUIElement) -> [(AXUIElement, String)] {
+                (ScreenReader.node(menu)?.kids ?? []).compactMap { k in
+                    guard let n = ScreenReader.node(k), n.role == "AXMenuItem", n.enabled else { return nil }
+                    let t = (n.title.isEmpty ? n.desc : n.title).trimmingCharacters(in: .whitespacesAndNewlines)
+                    return t.isEmpty ? nil : (k, t)
+                }
+            }
+            // The open menu lies over its button, so the thing under the pointer is one of its items.
+            var top: AXUIElement?
+            if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &top) == .success {
+                var a = top
+                for _ in 0..<4 {
+                    guard let x = a else { break }
+                    if ScreenReader.text(x, kAXRoleAttribute as String) == "AXMenu" { return items(x) }
+                    a = ScreenReader.element(x, kAXParentAttribute as String)
+                }
+            }
+            for k in ScreenReader.node(el)?.kids ?? [] where ScreenReader.text(k, kAXRoleAttribute as String) == "AXMenu" { return items(k) }
+            return []
+        }
+    }
+
     /// The real length of a field's text now.
     func valueLength(_ el: AXUIElement) async -> Int {
         await onQueue { (ScreenReader.attr(el, kAXNumberOfCharactersAttribute as String) as? Int) ?? ScreenReader.node(el)?.valueText.count ?? 0 }

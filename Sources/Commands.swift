@@ -467,28 +467,42 @@ enum Guard {
         return "OK"
     }
 
-    /// Picks an option of a pop-up button: opens it, types the option's name, Return, then checks the new value.
+    /// Picks an option of a pop-up button: opens it, finds the real menu item with this name, checks it, and presses exactly that.
+    /// Nothing is typed, so nothing can land in another place when the menu does not open.
     private func setPopup(_ i: Int, _ e: El, _ text: String) async throws -> String {
+        let want = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !want.isEmpty else { throw ToolFail("set needs the name of an option for the pop-up e\(i).") }
+        if e.state.contains("disabled") { throw ToolFail("e\(i) is disabled now.") }
         try await gate(Guard.worst([e.label, text]))
         hud.show("◆ \(e.label.isEmpty ? "Choose" : String(e.label.prefix(40)))", text)
         if exec.dryRun { exec.trace.append("set e\(i) \(text)"); return "OK" }
-        func now() async -> String { ScreenReader.clean(await reader.value(e.ax), 100) }
-        let want = text.lowercased()
-        if await now().lowercased() == want { return "OK" }
+        func now() async -> String { ScreenReader.clean(await reader.value(e.ax), 100).lowercased() }
+        if await now() == want { return "OK" }
         let p = try await place(.id(i))
+        guard exec.screen.contains(p), await reader.hits(e.ax, at: p) else { throw ToolFail("Something covers the pop-up e\(i). Look, or scroll to it.") }
+        try await gate(Guard.worst(await reader.labels(at: p)))
         await exec.click(at: p, button: .left, count: 1, flags: [])
-        try? await Task.sleep(nanoseconds: 220_000_000)
+        var items: [(AXUIElement, String)] = []
+        for _ in 0..<16 where items.isEmpty {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            if stopped { throw UserStopped() }
+            items = await reader.openMenu(of: e.ax, at: p)
+        }
+        guard !items.isEmpty else { throw ToolFail("The list of the pop-up e\(i) did not open. Look, then try another way.") }
+        guard let hit = items.first(where: { $0.1.lowercased() == want }) else {
+            await exec.press(parseCombo("escape")!)
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            throw ToolFail("This pop-up has no such option. Its options are: " + items.prefix(40).map { ScreenReader.clean($0.1, 60) }.joined(separator: ", "))
+        }
+        do { try await gate(Guard.label(hit.1)) } catch { await exec.press(parseCombo("escape")!); throw error }
         if stopped { throw UserStopped() }
-        await exec.typeText(String(text.prefix(40)))
-        try? await Task.sleep(nanoseconds: 60_000_000)
-        await exec.press(parseCombo("return")!)
-        var v = ""
+        _ = await reader.press(hit.0)          // a closing menu can answer with an error, so the value decides
         for _ in 0..<16 {           // the menu closes with a short fade, and swallows clicks until then
             try? await Task.sleep(nanoseconds: 50_000_000)
-            v = await now()
-            if v.lowercased().contains(want) { try? await Task.sleep(nanoseconds: 120_000_000); owed = .quick; return "OK" }
+            if await now().contains(want), await reader.openMenu(of: e.ax, at: p).isEmpty { try? await Task.sleep(nanoseconds: 60_000_000); owed = .quick; return "OK" }
         }
-        throw ToolFail("The pop-up e\(i) shows \"\(v)\" now, not \"\(text)\". Click it, look at the options, then click one.")
+        if await !reader.openMenu(of: e.ax, at: p).isEmpty { await exec.press(parseCombo("escape")!) }
+        throw ToolFail("The pop-up e\(i) did not take this option. Click it, look at the options, then click one.")
     }
 
     private func key(_ k: String) async throws -> String {

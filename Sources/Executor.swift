@@ -349,7 +349,7 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             // The new-message window is there when the keyboard focus is in its To field (a combo box inside the page).
             if a.contains("mail.google.com"), a.contains("compose="), Executor.focusedRole(pid: pid) == "AXComboBox" { ready = true; break }
         }
-        if !ready { Log.write("open_url: address bar last read: \(lastSeen.prefix(90)) (failed reads: \(reads), browser \(b?.localizedName ?? "nil") active=\(b?.isActive ?? false))") }
+        if !ready { Log.write("open_url: address bar not ready, \(lastSeen.count) characters (failed reads: \(reads), browser \(b?.localizedName ?? "nil") active=\(b?.isActive ?? false))") }
         guard ready, let br = b, br.isActive, !stopped else {
             Log.write("open_url: Gmail new-message window did not show in time, nothing typed")
             throw ToolFail("Gmail opened, but the new message window did not show in time. Nothing is filled in and nothing is sent. Look at the screen; if the window is there, click its fields and type.")
