@@ -279,7 +279,7 @@ final class ScreenReader {
     }
 
     static func clean(_ s: String, _ max: Int) -> String {
-        var t = String(String.UnicodeScalarView(s.unicodeScalars.prefix(4000))).replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\"", with: "'")
+        var t = String(String.UnicodeScalarView(s.unicodeScalars.prefix(4000))).components(separatedBy: .newlines).joined(separator: " ").replacingOccurrences(of: "\"", with: "'")
             .replacingOccurrences(of: "\u{200e}", with: "").replacingOccurrences(of: "\u{200f}", with: "").replacingOccurrences(of: "\u{fffc}", with: "")
         while t.contains("  ") { t = t.replacingOccurrences(of: "  ", with: " ") }
         t = neutral(t).trimmingCharacters(in: .whitespaces)       // last, on the text as the model sees it
