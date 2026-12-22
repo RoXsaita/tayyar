@@ -1,345 +1,388 @@
 import AppKit
 import AVFoundation
-import Speech
+import SwiftUI
 
-@MainActor final class App: NSObject, NSApplicationDelegate {
+@MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var cfg = Config.load()
+    let reader = ScreenReader()
     var hud: HUD!
     var exec: Executor!
-    var agent: Agent!
+    var runner: Runner!
+    var brain: Brain!
     var listener: Listener!
+    var magic: Magic!
+    var model: Model!
     let hotkey = HotKey()
     let esc = EscWatch()
+    let typeBox = TypeBox()
+    let voice = AVSpeechSynthesizer()
     var status: NSStatusItem!
+    var window: NSWindow?
 
-    var listening = false
-    var tapMode = false
-    var pressAt = Date()
-    var lastEsc = Date.distantPast
-    var lastText = ""
-    var lastChange = Date()
-    var magic: Magic!
-    var pauseTimer: Timer?
+    var listening = false, tapMode = false
+    var pressAt = Date(), lastEsc = Date.distantPast
+    var lastText = "", lastChange = Date()
+    var pauseTimer: Timer?, permTimer: Timer?
+
+    static let models: [(String, String)] = [
+        ("Sonnet 5.6 (best)", "claude-sonnet-5-6"),
+        ("Haiku 5.5 (cheapest)", "claude-haiku-5-5"),
+        ("Opus 5.5 (slower)", "claude-opus-5-5"),
+    ]
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        hud = HUD()
-        exec = Executor(cfg: cfg)
-        agent = Agent(cfg: cfg, exec: exec, hud: hud)
-        exec.onAction = { [weak self] s in self?.hud.show("◆ \(s)", self?.agent.heard ?? "") }
-        magic = Magic()
-        exec.magic = magic
-        hud.countdownSeconds = cfg.countdownSeconds
-        listener = Listener(locale: cfg.locale)
-        listener.onText = { [weak self] t, final in self?.heard(t, final: final) }
-        listener.onLevel = { [weak self] v in self?.hud.level(v) }
-
-        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "Tayyar")
-        let menu = NSMenu()
-        menu.addItem(withTitle: "Tayyar: hold or tap the \(talkLabel) key to talk", action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: "Backup: ⌃⌥⌘Space", action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: "Esc Esc stops it", action: nil, keyEquivalent: "")
-        menu.addItem(.separator())
-        let dry = menu.addItem(withTitle: "Dry run (no clicks)", action: #selector(toggleDry(_:)), keyEquivalent: "")
-        dry.target = self; dry.state = cfg.dryRun ? .on : .off
-        let modelItem = menu.addItem(withTitle: "Model", action: nil, keyEquivalent: "")
-        let models = NSMenu()
-        for (title, id) in App.models {
-            let it = models.addItem(withTitle: title, action: #selector(pickModel(_:)), keyEquivalent: "")
-            it.target = self; it.representedObject = id; it.state = cfg.model == id ? .on : .off
+        hud = HUD(); exec = Executor(cfg: cfg); magic = Magic(); exec.magic = magic
+        runner = Runner(exec: exec, reader: reader, hud: hud)
+        brain = Brain(cfg: cfg, runner: runner, reader: reader, hud: hud)
+        model = Model(cfg)
+        model.changed = { [weak self] c in self?.apply(c) }
+        brain.onRunning = { [weak self] on in self?.magic.working(on); if !on { self?.magic.clearInk(after: 1) } ; self?.icon() }
+        brain.onDone = { [weak self] words, reply, s, cost, how in
+            guard let self else { return }
+            self.model.add(Past(at: Date(), words: words, reply: reply, seconds: s, cost: cost, how: how))
+            if self.cfg.speak, how != "instant", how != "stopped" { self.speak(reply) }
         }
-        if !App.models.contains(where: { $0.1 == cfg.model }) {
-            let it = models.addItem(withTitle: cfg.model, action: #selector(pickModel(_:)), keyEquivalent: "")
-            it.target = self; it.representedObject = cfg.model; it.state = .on
+        brain.onAsk = { [weak self] in guard let self, !self.listening else { return }; self.tapMode = true; self.startListening(); self.tapMode = true }
+        brain.canAct = { [weak self] in
+            guard let self else { return (false, "") }
+            if !AXIsProcessTrusted() { self.showWindow("Setup"); return (false, "Allow Accessibility for Tayyar.") }
+            if self.esc.tap == nil && !self.esc.start() { return (false, "The Esc stop key cannot start. Allow Accessibility for Tayyar.") }
+            return (true, "")
         }
-        modelItem.submenu = models
-        let log = menu.addItem(withTitle: "Open log", action: #selector(openLog), keyEquivalent: "")
-        log.target = self
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        status.menu = menu
+        makeListener()
+        makeMenu()
 
         hotkey.onDown = { [weak self] in self?.hotDown() }
         hotkey.onUp = { [weak self] in self?.hotUp() }
+        hotkey.onType = { [weak self] in self?.typeInstead() }
         let hk = hotkey.register()
-        askPermissions()
+        typeBox.onSubmit = { [weak self] t in self?.typed(t) }
         esc.talk = TalkKey(cfg.talkKey) ?? TalkKey("right-option")!
-        let tapOK = esc.start()
+        let tapOK = AXIsProcessTrusted() && esc.start()
         esc.onEsc = { [weak self] in self?.escPressed() }
         esc.onTalkKey = { [weak self] down in self?.talkKey(down) }
-        esc.onOtherKey = { [weak self] in guard let self else { return }; self.chord = true; self.armTimer?.invalidate(); if self.esc.talkDown { self.cancelChord() } }
-        agent.canAct = { [weak self] in
-            guard let self else { return (false, "") }
-            if !AXIsProcessTrusted() { return (false, "Allow Accessibility for Tayyar in System Settings, Privacy.") }
-            if self.esc.tap == nil && !self.esc.start() { return (false, "The Esc stop key cannot start. Allow Accessibility or Input Monitoring for Tayyar.") }
-            return (true, "")
+        esc.onOtherKey = { [weak self] in
+            guard let self else { return }
+            self.chord = true; self.armTimer?.invalidate()
+            if self.esc.talkDown { self.cancelChord() } else { self.tookOver("key") }
         }
-        Log.write("launch model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) onDevice=\(listener.onDevice) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) arm=\(Int(cfg.talkArmMs)) auth=\(agent.auth.kind) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) shot=\(exec.shotW)x\(exec.shotH)")
-        agent.auth.refreshInBackground()
-        hud.show("✈︎ Tayyar is ready", !agent.hasCredential ? "Not signed in to the Claude API yet" : "Hold or tap the \(talkLabel) key and talk", hideAfter: 3)
+        esc.onMouseDown = { [weak self] in self?.tookOver("click") }
+
+        // Browsers and Electron apps build their element list when asked; ask before the first request.
+        for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular { reader.wake(a) }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
+        }
+        Log.write("launch 2.0 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        brain.auth.refreshInBackground()
+        model.refresh()
+        if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
+        else { hud.show("✈︎ Tayyar is ready", "Hold \(talkLabel) and talk", hideAfter: 3) }
+        // Permissions can change while the app runs; the Esc watcher must start as soon as it may.
+        permTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.esc.tap == nil, AXIsProcessTrusted() { Log.write("esc watcher started: \(self.esc.start())"); for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular { self.reader.wake(a) } }
+                if self.window?.isVisible == true { self.model.refresh() }
+            }
+        }
     }
 
-    func askPermissions() {
-        AVCaptureDevice.requestAccess(for: .audio) { ok in Log.write("mic permission \(ok)") }
-        SFSpeechRecognizer.requestAuthorization { s in Log.write("speech permission \(s.rawValue)") }
-        if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        Log.write("accessibility \(AXIsProcessTrustedWithOptions(opts))")
+    func makeListener() {
+        listener?.cancel()
+        listener = Listener(locale: cfg.locale)
+        listener.onText = { [weak self] t, final in MainActor.assumeIsolated { self?.heard(t, final: final) } }
+        listener.onLevel = { [weak self] v in MainActor.assumeIsolated { self?.hud.level(v) } }
+        listener.prepare()
     }
 
-    @objc func toggleDry(_ item: NSMenuItem) {
-        cfg.dryRun.toggle(); exec.dryRun = cfg.dryRun; agent.cfg.dryRun = cfg.dryRun
-        item.state = cfg.dryRun ? .on : .off
+    func apply(_ c: Config) {
+        let speech = c.locale != cfg.locale, m = c.model != cfg.model || c.about != cfg.about || c.words != cfg.words
+        cfg = c
+        exec.dryRun = c.dryRun; exec.glideMs = c.glideMs
+        runner.countdownSeconds = c.countdownSeconds
+        brain.cfg = c
+        if m && !brain.running { brain.fresh() }
+        esc.talk = TalkKey(c.talkKey) ?? esc.talk
+        if speech { makeListener() }
+        makeMenu()
     }
 
-    static let models: [(String, String)] = [
-        ("Haiku 5.5 (fastest)", "claude-haiku-5-5"),
-        ("Sonnet 5.5 (smarter, slower)", "claude-sonnet-5-5"),
-        ("Opus 5.5 (smartest, slowest)", "claude-opus-5-5"),
-    ]
+    // MARK: menu and window
 
-    /// Model choice in the menu bar: used from the next task on, and kept in the settings file.
-    @objc func pickModel(_ item: NSMenuItem) {
-        guard let id = item.representedObject as? String else { return }
-        cfg.model = id
-        agent.setModel(id)
-        Config.save(key: "model", value: id)
-        item.menu?.items.forEach { $0.state = ($0.representedObject as? String) == id ? .on : .off }
-        hud.show("✓ Model", item.title, hideAfter: 2)
+    func icon() {
+        let name = listening ? "waveform" : brain.running ? "paperplane.fill" : "paperplane"
+        status?.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "Tayyar")
     }
 
+    func makeMenu() {
+        if status == nil { status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) }
+        icon()
+        let menu = NSMenu()
+        func add(_ t: String, _ a: Selector?, _ k: String = "") { let i = menu.addItem(withTitle: t, action: a, keyEquivalent: k); if a != nil { i.target = self } }
+        add("Hold \(talkLabel) and talk", nil)
+        add("Esc Esc stops it", nil)
+        menu.addItem(.separator())
+        add("Type a request…   ⌃⌥⌘T", #selector(typeInstead))
+        add("New conversation", #selector(newTalk))
+        add("History…", #selector(openHistory))
+        add("Settings…", #selector(openSettings), ",")
+        add("Setup and permissions…", #selector(openSetup))
+        menu.addItem(.separator())
+        add("Open the log", #selector(openLog))
+        menu.addItem(withTitle: "Quit Tayyar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        status.menu = menu
+    }
     @objc func openLog() { NSWorkspace.shared.open(Log.url) }
+    @objc func openHistory() { showWindow("History") }
+    @objc func openSettings() { showWindow("Settings") }
+    @objc func openSetup() { showWindow("Setup") }
+    @objc func newTalk() { brain.fresh(); brain.past = []; hud.show("✓ New conversation", "", hideAfter: 1.5) }
+
+    func showWindow(_ pane: String) {
+        model.pane = pane; model.refresh()
+        if window == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 560), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+            w.title = "Tayyar"; w.isReleasedWhenClosed = false; w.delegate = self
+            w.contentView = NSHostingView(rootView: Panel(m: model, models: App.models))
+            w.center(); window = w
+        }
+        NSApp.setActivationPolicy(.regular)
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+    func windowWillClose(_ n: Notification) { NSApp.setActivationPolicy(.accessory) }
+    func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool { showWindow(model.ready ? "History" : "Setup"); return true }
+
+    // MARK: typed requests
+
+    @objc func typeInstead() {
+        if !typeBox.toggleWillClose { brain.keyDown() }       // read the window before the box opens
+        typeBox.toggle()
+    }
+    func typed(_ t: String) {
+        lastText = t
+        brain.final(t)
+    }
+
+    func speak(_ s: String) {
+        voice.stopSpeaking(at: .immediate)
+        let u = AVSpeechUtterance(string: s)
+        let arabic = s.unicodeScalars.contains { (0x600...0x6FF).contains($0.value) }
+        u.voice = AVSpeechSynthesisVoice(language: arabic ? "ar-001" : "en-US")
+        voice.speak(u)
+    }
 
     // MARK: talk
 
-    // Talk key (right Option by default, "talkKey" in config.json): hold to talk, or tap to start and stop on silence.
-    // Ignored when used with another key.
+    // Talk key: hold to talk, or tap to start and stop on silence. Ignored when used with another key.
     var chord = false
     var armTimer: Timer?
     var talkLabel: String { TalkKey(cfg.talkKey)?.label ?? "right ⌥" }
-    var roptAt = Date()
-    var roptHolding = false
+    var keyAt = Date()
+    var stopTap = false
 
-    var roptStopTap = false
-
-    /// The mic starts on key down (after talkArmMs, if set), so the first word is not clipped. A chord (talk key + another key) cancels it.
     func talkKey(_ down: Bool) {
         if down {
-            chord = false; roptAt = Date()
-            if listening && tapMode { roptStopTap = true; return }
-            roptStopTap = false
+            chord = false; keyAt = Date()
+            if listening && tapMode { stopTap = true; return }
+            stopTap = false
             pressAt = Date(); tapMode = false
             armTimer?.invalidate()
             if cfg.talkArmMs <= 0 { startListening(); return }
+            brain.keyDown()                               // read the screen during the arm time
             armTimer = Timer.scheduledTimer(withTimeInterval: cfg.talkArmMs / 1000, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, self.esc.talkDown, !self.chord, !self.listening else { return }
-                    self.startListening()
+                    self.startListening(warm: false)
                 }
             }
         } else {
-            if let t = armTimer, t.isValid {        // let go before the arm time: a tap, unless it was a chord
+            if let t = armTimer, t.isValid {              // let go before the arm time: a tap, unless it was a chord
                 t.invalidate()
-                if !chord && Date().timeIntervalSince(roptAt) < 0.3 { startListening(); tapMode = true }
+                if !chord && Date().timeIntervalSince(keyAt) < 0.3 { startListening(warm: false); tapMode = true }
                 return
             }
-            if roptStopTap { roptStopTap = false; stopListening(); return }
+            if stopTap { stopTap = false; stopListening(); return }
             if chord { cancelChord(); return }
-            if Date().timeIntervalSince(roptAt) < 0.3 { tapMode = true } else { stopListening() }
+            if Date().timeIntervalSince(keyAt) < 0.3 { tapMode = true } else { stopListening() }
         }
     }
 
-    /// Right Option was used with another key, so it was not a talk press. Always end the listening.
+    /// The talk key was used with another key, so it was not a talk press.
     func cancelChord() {
         guard listening else { return }
-        if agent.running { stopListening(); return }
-        listener.cancel(); listening = false; pauseTimer?.invalidate()
-        magic.penEnabled(false)
-        Log.write("listen cancel: chord")
-        hud.hide()
+        listener.cancel(); listening = false; pauseTimer?.invalidate(); icon()
+        magic.penEnabled(false); brain.dropSpec()
+        if !brain.running { hud.hide() }
     }
 
     func hotDown() {
-        if esc.tap == nil { Log.write("esc tap retry \(esc.start())") }
         if listening && tapMode { stopListening(); return }
         pressAt = Date(); tapMode = false
         startListening()
     }
-
     func hotUp() {
         guard listening else { return }
         if Date().timeIntervalSince(pressAt) < 0.35 { tapMode = true } else { stopListening() }
     }
 
-    func startListening() {
+    func startListening(warm: Bool = true) {
+        voice.stopSpeaking(at: .immediate)
         lastText = ""; lastChange = Date()
+        listener.words = hints()
         do { try listener.start() } catch {
-            hud.show("✕ Microphone", (error as? ToolFail)?.msg ?? error.localizedDescription, hideAfter: 4); return
+            hud.show("✕ Microphone", (error as? ToolFail)?.msg ?? error.localizedDescription, hideAfter: 5)
+            if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
+            return
         }
-        agent.newUtterance()                 // screenshot + warm-up after the mic runs
+        if warm { brain.keyDown() }
         magic.clearInk()
-        magic.penEnabled(true)               // while you talk, you can draw on the screen to point
-        listening = true
-        Log.write("listen start")
+        magic.penEnabled(true)                // while you talk, you can draw on the screen to point
+        listening = true; icon()
+        Log.write("listen start \(Int(Date().timeIntervalSince(keyAt) * 1000)) ms after the key")
         hud.show("● Listening", "")
         pauseTimer?.invalidate()
-        pauseTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
+        pauseTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+    }
+
+    /// Names on the screen, running apps and the user's own list help the recogniser.
+    func hints() -> [String] {
+        var out = cfg.words + ["Claude", "ChatGPT", "Gmail", "Tayyar"]
+        out += NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName)
+        out += runner.snap.els.filter { $0.interactive && $0.label.count < 28 }.map(\.label)
+        var seen = Set<String>()
+        return out.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     func stopListening() {
         guard listening else { return }
         magic.penEnabled(false)
-        listening = false
-        pauseTimer?.invalidate()
-        Log.write("listen stop")
+        listening = false; pauseTimer?.invalidate(); icon()
+        brain.pause(lastText)                  // the words are probably complete: start now, 0.1 to 0.2 s before the final text
         listener.stop()
     }
 
     func tick() {
         guard listening else { return }
         let quiet = Date().timeIntervalSince(lastChange) * 1000
-        let words = lastText.split(separator: " ").count
-        // Start acting on a short pause, before the sentence ends.
-        if words >= 2 && quiet >= cfg.startAfterPauseMs && !agent.running { agent.kick() }
+        if quiet >= cfg.startAfterPauseMs, !lastText.isEmpty { brain.pause(lastText) }
         if tapMode && !lastText.isEmpty && quiet >= cfg.tapSilenceMs { stopListening() }
         if tapMode && lastText.isEmpty && quiet >= 6000 { stopListening() }
     }
 
     func heard(_ t: String, final: Bool) {
-        if t != lastText { lastText = t; lastChange = Date() }
-        agent.update(t, final: final)
-        if !final, agent.wantsEarlyKick(t) { agent.kick() }      // the first clause is complete: start while the user talks
-        if !agent.running || final { hud.show(final ? "◆ Working" : "● Listening", t) }
-        if final {
-            listening = false; pauseTimer?.invalidate()
-            magic.penEnabled(false)
-            Log.write("final speech: \(t.count) chars after \(String(format: "%.2f", Date().timeIntervalSince(pressAt)))s")
-            if t.isEmpty { hud.hide() } else { agent.kick() }
-        }
+        if t != lastText { lastText = t; lastChange = Date(); if !final { brain.partial(t) } }
+        if !final { if !brain.running { hud.show("● Listening", t) }; return }
+        listening = false; pauseTimer?.invalidate(); icon()
+        magic.penEnabled(false)
+        Log.write("final words: \(t.split(separator: " ").count)")
+        if t.isEmpty { brain.dropSpec(); if !brain.running { hud.hide() } } else { brain.final(t) }
+    }
+
+    /// The user clicked or typed while Tayyar works: the Mac is theirs.
+    func tookOver(_ how: String) {
+        guard brain.running, !listening, !runner.countdownActive, Date().timeIntervalSince(brain.wordsAt) > 0.4 else { return }
+        Log.write("the user took over (\(how))")
+        brain.stopAll()
+        hud.show("■ You took over", "", hideAfter: 1.8)
     }
 
     func escPressed() {
-        if agent.countdownActive { agent.countdownStopped = true; return }
+        if runner.countdownActive { runner.countdownStopped = true; return }
         if Date().timeIntervalSince(lastEsc) < 0.7 {
-            listener.cancel(); listening = false; pauseTimer?.invalidate()
-            magic.penEnabled(false)
-            agent.stopAll()
+            listener.cancel(); listening = false; pauseTimer?.invalidate(); icon()
+            magic.penEnabled(false); voice.stopSpeaking(at: .immediate)
+            brain.stopAll()
             lastEsc = .distantPast
-        } else {
-            lastEsc = Date()
-        }
+        } else { lastEsc = Date() }
     }
 }
 
 // MARK: command line
 
+/// A brain with everything it needs, for tests.
+@MainActor func makeBrain(_ cfg: Config, headless: Bool = false) -> Brain {
+    let hud = HUD(headless: headless), ex = Executor(cfg: cfg), r = ScreenReader()
+    if headless { ex.fakeShots = true }
+    return Brain(cfg: cfg, runner: Runner(exec: ex, reader: r, hud: hud), reader: r, hud: hud)
+}
+
 let args = CommandLine.arguments
-if args.count > 1 {
+func option(_ n: String) -> String? { args.firstIndex(of: n).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+if args.count > 1, args[1].hasPrefix("--") {
     Log.echo = true
-    let sema = DispatchSemaphore(value: 0)
     Task { @MainActor in
         switch args[1] {
-        case "--selftest": exit(await SelfTest.run() ? 0 : 1)
-        case "--address":
-            // Debug: the address field of the default browser, as the app reads it.
-            let t0 = Date()
-            let app = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!).flatMap { u in
-                NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == u.standardizedFileURL } }
-            print(app.flatMap { Executor.browserAddress(pid: $0.processIdentifier) } ?? "nil", String(format: "(%.3fs)", Date().timeIntervalSince(t0)))
-            exit(0)
+        case "--selftest": Log.echo = args.contains("-v"); exit(await SelfTest.run() ? 0 : 1)
+        case "--plans": exit(await SelfTest.plans(option("--file") ?? "", model: option("--model"), effort: option("--effort"), show: args.contains("--show")) ? 0 : 1)
         case "--run":
-            // Test: act on typed words, as if spoken. --dry: real screenshots, no clicks. --max N: round limit.
+            // Test: act on typed words as if spoken. --dry: reads the screen, no clicks. The words arrive one by one.
             var cfg = Config.load()
             if args.contains("--dry") { cfg.dryRun = true }
-            if args.contains("--no-early") { cfg.earlyKick = false }
-            if let i = args.firstIndex(of: "--model"), i + 1 < args.count { cfg.model = args[i + 1] }
-            let hud = HUD()
-            let ex = Executor(cfg: cfg)
-            if !args.contains("--plain") { ex.magic = Magic() }
-            hud.countdownSeconds = cfg.countdownSeconds
-            let ag = Agent(cfg: cfg, exec: ex, hud: hud)
-            if let i = args.firstIndex(of: "--max"), i + 1 < args.count, let n = Int(args[i + 1]) { ag.maxRounds = n }
-            ex.onAction = { s in hud.show("◆ \(s)", args[2]) }
+            if let m = option("--model") { cfg.model = m }
+            if args.contains("--no-early") { cfg.early = false }
+            let b = makeBrain(cfg)
+            let magic = Magic(); b.runner.exec.magic = magic
+            b.onRunning = { magic.working($0) }
+            if let i = option("--max"), let n = Int(i) { b.maxRounds = n }
             let esc = EscWatch(); _ = esc.start()
             var last = Date.distantPast
-            esc.onEsc = { if ag.countdownActive { ag.countdownStopped = true } else if Date().timeIntervalSince(last) < 0.7 { ag.stopAll() } else { last = Date() } }
-            ag.newUtterance()
-            // Speaking a sentence takes about 3 s; the warm-up runs in that time. The words arrive one by one, as live
-            // speech-to-text gives them, and the caption shows them (for demos). The timer then starts when the words are final.
-            let words = args[2].split(separator: " ").map(String.init)
-            let step = UInt64(2_700_000_000 / max(1, words.count))
-            for i in 1...max(1, words.count) {
-                hud.show("● Listening", words.prefix(i).joined(separator: " "))
-                if !args.contains("--no-partials") {
+            esc.onEsc = { if b.runner.countdownActive { b.runner.countdownStopped = true } else if Date().timeIntervalSince(last) < 0.7 { b.stopAll() } else { last = Date() } }
+            for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular { b.reader.wake(a) }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            for (k, say) in args[2].components(separatedBy: " || ").enumerated() {
+                if k > 0 { try? await Task.sleep(nanoseconds: 1_200_000_000) }
+                b.keyDown()
+                let words = say.split(separator: " ").map(String.init)
+                for i in 1...max(1, words.count) {
                     let part = words.prefix(i).joined(separator: " ")
-                    ag.update(part, final: false)
-                    if ag.wantsEarlyKick(part) { ag.kick() }
+                    b.hud.show("● Listening", part)
+                    if !args.contains("--no-early") { b.partial(part) }
+                    try? await Task.sleep(nanoseconds: 260_000_000)
                 }
-                for j in 0..<3 { hud.level(Float((i + j) % 4) / 3 * 0.9); try? await Task.sleep(nanoseconds: step / 3) }
+                if !args.contains("--no-early") { b.pause(say); try? await Task.sleep(nanoseconds: 200_000_000) }
+                b.final(say)
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                await b.driver?.value
+                while b.running { try? await Task.sleep(nanoseconds: 30_000_000) }
             }
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            ag.utteranceStart = Date()
-            ag.update(args[2], final: true)
-            if ag.running { await ag.loop?.value } else { ag.running = true; await ag.runTask() }
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-        case "--magicdemo":
-            // Visual check of the overlay only: no clicks, no keys, no API.
-            let hud = HUD(); let m = Magic()
-            hud.show("● Listening", "Open the calculator and work out")
-            for i in 0..<12 { hud.level(Float(i % 4) / 3); try? await Task.sleep(nanoseconds: 80_000_000) }
-            m.working(true)
-            hud.show("◆ Opening Calculator", "Open the calculator and work out 12 times 37")
-            let t = m.glide(to: CGPoint(x: 700, y: 420)); m.ripple(at: CGPoint(x: 700, y: 420), delay: t)
-            try? await Task.sleep(nanoseconds: 450_000_000)
-            m.say("⌨︎  12*37=")
-            m.mark(.circle, rect: CGRect(x: 900, y: 300, width: 220, height: 60), text: "Settings are here")
-            try? await Task.sleep(nanoseconds: 700_000_000)
-            let out = args.count > 2 ? args[2] : "/tmp/magic.png"
-            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", out]
-            try? p.run(); p.waitUntilExit()
-            hud.show("▲ Sending in 3", "Send the email to Andrew"); try? await Task.sleep(nanoseconds: 400_000_000)
-            let p2 = Process(); p2.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p2.arguments = ["-x", out.replacingOccurrences(of: ".png", with: "-2.png")]
-            try? p2.run(); p2.waitUntilExit()
-            m.working(false); hud.show("✓ Done", "12 times 37 is 444.", hideAfter: 1)
-            try? await Task.sleep(nanoseconds: 700_000_000)
-            let p3 = Process(); p3.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p3.arguments = ["-x", out.replacingOccurrences(of: ".png", with: "-3.png")]
-            try? p3.run(); p3.waitUntilExit()
-        case "--dump-body":
-            // Test: print the request body (no messages) so a timing probe can send the same shape.
-            var cfg = Config.load()
-            if let i = args.firstIndex(of: "--model"), i + 1 < args.count { cfg.model = args[i + 1] }
-            let ex = Executor(cfg: cfg); ex.fakeShots = true
-            let ag = Agent(cfg: cfg, exec: ex, hud: HUD(headless: true))
-            let d = try! JSONSerialization.data(withJSONObject: ["body": ag.requestBody(), "betas": ag.betas()], options: [.sortedKeys])
-            FileHandle.standardOutput.write(d)
-        case "--locales":
-            for id in ["en-US", "en-GB", "ar-SA", "ar-AE", "ar-JO", "ar"] {
-                let r = SFSpeechRecognizer(locale: Locale(identifier: id))
-                print(id, r == nil ? "none" : "available=\(r!.isAvailable) onDevice=\(r!.supportsOnDeviceRecognition)")
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+        case "--ax":
+            // Speed of the screen reader on the front window. --list prints the listing.
+            if let a = option("--app") { NSWorkspace.shared.runningApplications.filter { $0.localizedName == a }.forEach { _ = $0.activate() }; try? await Task.sleep(nanoseconds: 700_000_000) }
+            let r = ScreenReader()
+            if let f = NSWorkspace.shared.frontmostApplication { r.wake(f) }
+            for _ in 0..<4 {
+                let s = await r.snapshot()
+                print("\(s.app): \(s.els.count) things, \(s.meaningful) with a name, \(s.below) out of view, cut=\(s.truncated) loading=\(s.loading), \(s.ms) ms, \(s.listing.count) characters")
+                try? await Task.sleep(nanoseconds: 300_000_000)
             }
-        case "--stt": await Listener.transcribeFile(args[2], locale: args.count > 3 ? args[3] : "en-US")
-        case "--shot":
-            let ex = Executor(cfg: Config.load())
-            do {
-                let b = try await ex.capture(region: nil)
-                try Data(base64Encoded: b)!.write(to: URL(fileURLWithPath: args[2]))
-                print("ok \(ex.shotW)x\(ex.shotH)")
-            } catch { print("fail: \((error as? ToolFail)?.msg ?? error.localizedDescription)") }
+            if args.contains("--list") { print(await r.snapshot().listing) }
+        case "--window":
+            // The settings window as a picture, off the screen.
+            let m = Model(Config()); m.pane = option("--pane") ?? "Setup"
+            if args.contains("--ok") { m.mic = true; m.access = true; m.screen = true; m.signedIn = true }
+            m.history = [Past(at: Date(), words: "Open Notes and write a list for the weekend", reply: "The list is in a new note.", seconds: 2.4, cost: 0.006, how: "done"), Past(at: Date(), words: "Scroll down", reply: "Scroll down", seconds: 0.02, cost: 0, how: "instant")]
+            let w = NSWindow(contentRect: NSRect(x: -3000, y: 0, width: 600, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+            let v = NSHostingView(rootView: Panel(m: m, models: App.models)); w.contentView = v
+            w.layoutIfNeeded(); try? await Task.sleep(nanoseconds: 500_000_000)
+            let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2]))
+        case "--stt": _ = await Listener.transcribeFile(args[2], locale: option("--locale") ?? "en-US", words: Config.load().words + ["Claude", "ChatGPT", "Gmail"])
         case "--status":
-            print("credential: \(Auth().kind)")
-            print("screen recording: \(CGPreflightScreenCaptureAccess())")
-            print("accessibility: \(AXIsProcessTrusted())")
-            print("speech: \(SFSpeechRecognizer.authorizationStatus().rawValue) mic: \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
-        default: print("usage: Tayyar [--selftest | --locales | --stt FILE [locale] | --shot OUT.jpg | --status]")
+            print("sign-in: \(Auth().kind)")
+            print("screen recording: \(CGPreflightScreenCaptureAccess())  accessibility: \(AXIsProcessTrusted())  microphone: \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        default: print("usage: Tayyar [--selftest | --plans | --run TEXT [--dry] | --ax [--app NAME] | --stt FILE | --status]")
         }
         exit(0)
     }
-    _ = sema
     RunLoop.main.run()
 } else {
     MainActor.assumeIsolated {
+        // One copy only: a second one would act twice.
+        let me = ProcessInfo.processInfo.processIdentifier
+        if let other = NSRunningApplication.runningApplications(withBundleIdentifier: "ai.suheil.tayyar").first(where: { $0.processIdentifier != me && $0.bundleURL == Bundle.main.bundleURL }) { other.activate(); exit(0) }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let delegate = App()

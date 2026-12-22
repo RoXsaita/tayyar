@@ -6,7 +6,7 @@ import QuartzCore
 /// It stays out of the screenshots Claude sees, but shows in normal screen recordings.
 /// States are told apart by shape and motion, not by colour.
 @MainActor final class HUD {
-    enum State { case ready, listening, working, countdown, done, stopped }
+    enum State { case ready, listening, working, countdown, done, stopped, ask }
 
     let headless: Bool
     var panel: NSPanel?
@@ -45,6 +45,7 @@ import QuartzCore
         // Orb
         let d: CGFloat = 44
         orb.frame = CGRect(x: 16, y: (H - d) / 2, width: d, height: d)
+        v.autoresizingMask = [.width, .height]
         v.layer?.addSublayer(orb)
         core.path = CGPath(ellipseIn: CGRect(x: -9, y: -9, width: 18, height: 18), transform: nil)
         core.position = CGPoint(x: d / 2, y: d / 2)
@@ -72,7 +73,10 @@ import QuartzCore
 
         title.font = .systemFont(ofSize: 16, weight: .semibold)
         title.textColor = .white
-        title.lineBreakMode = .byTruncatingTail
+        title.lineBreakMode = .byWordWrapping
+        title.maximumNumberOfLines = 5
+        title.cell?.truncatesLastVisibleLine = true
+        title.preferredMaxLayoutWidth = W - 102
         body.font = .systemFont(ofSize: 13.5)
         body.textColor = NSColor(white: 0.78, alpha: 1)
         body.lineBreakMode = .byTruncatingHead       // live speech: keep the newest words
@@ -98,7 +102,7 @@ import QuartzCore
         core.opacity = s == .listening ? 1 : 0
         spinner.opacity = s == .working ? 1 : 0
         ring.opacity = s == .countdown ? 1 : 0
-        mark.opacity = (s == .done || s == .stopped || s == .ready) ? 1 : 0
+        mark.opacity = (s == .done || s == .stopped || s == .ready || s == .ask) ? 1 : 0
         CATransaction.commit()
         guard changed else { return }
         spinner.removeAllAnimations(); ring.removeAllAnimations(); mark.removeAllAnimations(); core.removeAllAnimations()
@@ -124,6 +128,12 @@ import QuartzCore
             let p = CGMutablePath()
             p.move(to: CGPoint(x: 15, y: 15)); p.addLine(to: CGPoint(x: 29, y: 29))
             p.move(to: CGPoint(x: 29, y: 15)); p.addLine(to: CGPoint(x: 15, y: 29))
+            draw(p)
+        case .ask:
+            // A question mark.
+            let p = CGMutablePath()
+            p.move(to: CGPoint(x: 16, y: 28)); p.addCurve(to: CGPoint(x: 22, y: 18), control1: CGPoint(x: 17, y: 37), control2: CGPoint(x: 34, y: 30))
+            p.move(to: CGPoint(x: 22, y: 11)); p.addLine(to: CGPoint(x: 22, y: 11.5))
             draw(p)
         case .ready:
             // A small paper plane.
@@ -154,16 +164,26 @@ import QuartzCore
     // MARK: show
 
     func show(_ t: String, _ b: String, hideAfter: Double? = nil) {
-        Log.write("hud: \(t) | \(b.prefix(120))")
+        Log.write("hud: \(t.prefix(60)) | \(b.count) characters")
         guard let p = panel else { return }
         let first = t.first.map(String.init) ?? ""
-        let s: State = ["●": .listening, "◆": .working, "▲": .countdown, "✓": .done, "✕": .stopped, "■": .stopped][first] ?? .ready
+        let s: State = ["●": .listening, "◆": .working, "▲": .countdown, "✓": .done, "✕": .stopped, "■": .stopped, "?": .ask][first] ?? .ready
         var text = t
-        if ["●", "◆", "▲", "✓", "✕", "■", "✈"].contains(first) { text = String(t.dropFirst()).trimmingCharacters(in: .whitespaces) }
+        if ["●", "◆", "▲", "✓", "✕", "■", "✈", "?"].contains(first) { text = String(t.dropFirst()).trimmingCharacters(in: .whitespaces) }
         if text.hasPrefix("︎") { text = String(text.dropFirst()).trimmingCharacters(in: .whitespaces) }
         title.stringValue = text
         body.stringValue = b
         set(s)
+        // One line keeps the pill; a longer answer makes it taller.
+        let need = text.isEmpty ? 0 : title.sizeThatFits(NSSize(width: W - 102, height: 400)).height
+        let tall = max(H, need + 54)
+        if abs(p.frame.height - tall) > 1 {
+            p.setFrame(NSRect(x: p.frame.minX, y: p.frame.minY, width: W, height: tall), display: true)
+            p.contentView?.layer?.cornerRadius = tall > H + 4 ? 26 : H / 2
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            orb.frame.origin.y = tall > H + 4 ? tall - 60 : (H - 44) / 2
+            CATransaction.commit()
+        }
         let wasHidden = !p.isVisible || p.alphaValue < 0.5
         if let scr = NSScreen.main {
             let f = scr.visibleFrame

@@ -4,13 +4,13 @@
 set -e
 cd "${0:A:h}"
 A="${TAYYAR_OUT:-$HOME/Library/Caches/tayyar-build}/Tayyar.app"; rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
-swiftc -O -swift-version 5 Sources/*.swift -o "$A/Contents/MacOS/Tayyar"
+swiftc -O -swift-version 5 -enable-bare-slash-regex Sources/*.swift -o "$A/Contents/MacOS/Tayyar"
 cat > "$A/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>ai.suheil.tayyar</string><key>CFBundleName</key><string>Tayyar</string>
 <key>CFBundleExecutable</key><string>Tayyar</string><key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1</string><key>LSUIElement</key><true/>
+<key>CFBundleShortVersionString</key><string>2.0</string><key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>15.0</string><key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Tayyar listens while you hold the hotkey, to hear what you want done.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Tayyar turns your voice into text so Claude can act on it.</string>

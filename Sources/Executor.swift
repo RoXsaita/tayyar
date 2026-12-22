@@ -20,8 +20,8 @@ enum ToolOut {
 
 struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
 
-/// Runs the 17 members of computer_toolset_20260801 on the main display.
-/// Claude sees screenshots in logical points (scaled to maxShotWidth), so coordinates map 1:1 or by `k`.
+/// Mouse, keys, text, apps, links and pictures of the main display.
+/// Pictures are in logical points (scaled to maxShotWidth), so coordinates map 1:1 or by `k`.
 @MainActor final class Executor {
     var dryRun: Bool
     var fakeShots = false          // self-test: no screen capture
@@ -45,123 +45,6 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
         shotW = Int(w.rounded())
         shotH = Int((Double(screen.height) * w / Double(screen.width)).rounded())
         buildAppIndex()
-    }
-
-    // MARK: entry
-
-    func run(_ name: String, _ input: [String: Any]) async throws -> ToolOut {
-        if stopped { throw ToolFail("Stopped by the user.") }
-        if !["key", "type", "screenshot", "zoom", "wait"].contains(name) { calcHasResult = false }
-        let mods = try modFlags(input["text"] as? String, allowed: ["left_click", "right_click", "middle_click", "double_click", "triple_click", "scroll", "left_click_drag"].contains(name))
-        switch name {
-        case "screenshot":
-            note("Looking")
-            return .image(try await capture(region: nil))
-        case "zoom":
-            guard let r = input["region"] as? [Any], r.count == 4,
-                  let x0 = num(r[0]), let y0 = num(r[1]), let x1 = num(r[2]), let y1 = num(r[3]),
-                  x1 > x0, y1 > y0 else { throw ToolFail("region must be [x0, y0, x1, y1] with x1 > x0 and y1 > y0.") }
-            try inside(x0, y0); try inside(x1, y1)
-            note("Looking closer")
-            return .image(try await capture(region: CGRect(x: x0 * k, y: y0 * k, width: (x1 - x0) * k, height: (y1 - y0) * k)))
-        case "left_click", "right_click", "middle_click", "double_click", "triple_click":
-            let p = try point(input, "coordinate")
-            let button: CGMouseButton = name == "right_click" ? .right : name == "middle_click" ? .center : .left
-            let count = name == "double_click" ? 2 : name == "triple_click" ? 3 : 1
-            note(name == "right_click" ? "Right-click" : count == 2 ? "Double-click" : "Click")
-            magic?.say(name == "right_click" ? "Right-click" : count == 2 ? "Double-click" : count == 3 ? "Triple-click" : "Click")
-            await click(at: p, button: button, count: count, flags: mods)
-            return .text("OK")
-        case "left_click_drag":
-            guard let a = try point(input, "start_coordinate"), let b = try point(input, "coordinate") else {
-                throw ToolFail("left_click_drag needs start_coordinate and coordinate.")
-            }
-            note("Drag")
-            await moveTo(a, dragging: false)
-            post(mouse(.leftMouseDown, at: a, flags: mods)); mouseIsDown = true
-            await moveTo(b, dragging: true, minSteps: 12)
-            post(mouse(.leftMouseUp, at: b, flags: mods)); mouseIsDown = false
-            return .text("OK")
-        case "mouse_move":
-            guard let p = try point(input, "coordinate") else { throw ToolFail("mouse_move needs coordinate.") }
-            await moveTo(p, dragging: mouseIsDown)
-            return .text("OK")
-        case "left_mouse_down":
-            post(mouse(.leftMouseDown, at: cursor(), flags: [])); mouseIsDown = true
-            return .text("OK")
-        case "left_mouse_up":
-            post(mouse(.leftMouseUp, at: cursor(), flags: [])); mouseIsDown = false
-            return .text("OK")
-        case "cursor_position":
-            let c = cursor()
-            return .text("\(Int(((c.x - screen.minX) / k).rounded())), \(Int(((c.y - screen.minY) / k).rounded()))")
-        case "scroll":
-            let p = try point(input, "coordinate")
-            guard let dir = input["scroll_direction"] as? String else { throw ToolFail("scroll needs scroll_direction.") }
-            let amount = Int32(max(1, min(50, num(input["scroll_amount"] ?? 3) ?? 3)))
-            note("Scroll \(dir)")
-            magic?.say("Scroll " + (["up": "↑", "down": "↓", "left": "←", "right": "→"][dir] ?? dir))
-            if let p { await moveTo(p, dragging: false) }
-            var dy: Int32 = 0, dx: Int32 = 0
-            switch dir {
-            case "up": dy = amount * 3
-            case "down": dy = -amount * 3
-            case "left": dx = amount * 3
-            case "right": dx = -amount * 3
-            default: throw ToolFail("scroll_direction must be up, down, left or right.")
-            }
-            let e = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
-            e?.flags = mods
-            post(e)
-            return .text("OK")
-        case "type":
-            guard var t = input["text"] as? String, !t.isEmpty else { throw ToolFail("type needs text. Send the full text to type.") }
-            let fb = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-            if !dryRun { t = Executor.calcFix(t, frontBundle: fb) }
-            calcHasResult = fb == "com.apple.calculator" && t.hasSuffix("=")
-            note("Typing “\(t.prefix(40))”")
-            magic?.say("⌨︎  " + String(t.prefix(60)))
-            await typeText(t)
-            return .text("OK")
-        case "key":
-            guard let t = input["text"] as? String, let combos = parseCombo(t).map({ [$0] }) ?? parseKeySequence(t) else {
-                throw ToolFail("Unknown key or combo: \(input["text"] ?? ""). Use names like cmd+t, return, tab, escape, up; several keys go in one text, separated by spaces.")
-            }
-            let n = Int(max(1, min(100, num(input["repeat"] ?? 1) ?? 1)))
-            // In Calculator, Return or = after a typed sum that ended in "=" repeats the last operation and spoils the result.
-            if calcHasResult, combos.count == 1, combos[0].flags.isEmpty, combos[0].char == "=" || combos[0].code.map({ [36, 76, 24].contains(Int($0)) }) == true,
-               NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.calculator" {
-                Log.write("key \(t): not pressed, the Calculator sum already has its result")
-                return .text("Not pressed: the typed sum ended in = and Calculator already shows the result.")
-            }
-            calcHasResult = false
-            note("Key \(t.prefix(40))")
-            magic?.say(combos.count > 1 ? combos.prefix(8).map { prettyKeys($0.label) }.joined(separator: " ") + (combos.count > 8 ? " …" : "") : prettyKeys(t) + (n > 1 ? "  ×\(n)" : ""))
-            for _ in 0..<n {
-                for c in combos {
-                    if stopped { throw ToolFail("Stopped by the user.") }
-                    await press(c)
-                    if combos.count > 1 && !dryRun { try? await Task.sleep(nanoseconds: 10_000_000) }   // 22 ms a key in a sequence
-                }
-            }
-            if combos.count * n > 1 { Log.write("keys sent: \(combos.count * n) (\(combos.count) x \(n))") }
-            // The count stops the model from sending the same keys again when the screen looks the same.
-            return .text(combos.count * n > 1 ? "Pressed \(combos.count * n) keys. All of them were sent." : "OK")
-        case "hold_key":
-            guard let t = input["text"] as? String, let combo = parseCombo(t) else { throw ToolFail("Unknown key: \(input["text"] ?? "")") }
-            let d = max(0, min(300, num(input["duration"] ?? 1) ?? 1))
-            note("Hold \(t)")
-            await press(combo, hold: d)
-            return .text("OK")
-        case "wait":
-            // Waits only until the screen stops changing, at most the asked time (capped at 1.5 s).
-            let d = max(0, min(1.5, num(input["duration"] ?? 1) ?? 1))
-            note("Waiting")
-            if dryRun || fakeShots { try await sleep(min(d, 0.05)) } else { await settle(cap: d) }
-            return .text("OK")
-        default:
-            throw ToolFail("Unknown action \(name).")
-        }
     }
 
     // MARK: helpers
@@ -301,7 +184,6 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
 
     /// Installed apps: lower-case name or short name -> bundle URL. Built once, off the main thread.
     var appIndex: [String: URL] = [:]
-    var prepared: Set<String> = []
 
     func buildAppIndex() {
         DispatchQueue.global(qos: .utility).async {
@@ -345,20 +227,6 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
             }
         }
         return nil
-    }
-
-    /// While the user still talks: start a named app in the background, without taking the focus.
-    /// This only prepares. It is safe to do on words that are not final, because nothing is typed or clicked.
-    func prepare(for speech: String) {
-        guard !dryRun, !fakeShots, let (name, url) = appNamed(in: speech), !prepared.contains(name) else { return }
-        prepared.insert(name)
-        guard running(url) == nil else { return }
-        let cfg = NSWorkspace.OpenConfiguration()
-        cfg.activates = false; cfg.addsToRecentItems = false
-        Log.write("prepare: starting \(name) in the background")
-        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, err in
-            if let err { Log.write("prepare failed: \(err.localizedDescription)") }
-        }
     }
 
     /// Opens or switches to an app by name and returns when it is frontmost and ready for keys (at most 4 s).
@@ -450,12 +318,6 @@ struct ToolFail: Error { let msg: String; init(_ m: String) { msg = m } }
 
     /// Types text one character per key event. On a US/ABC layout, ASCII characters use their real key code
     /// (apps such as Calculator read key codes). The Unicode string is always set too, so other apps get the right character.
-    /// False when the words name an app to open and another app is in front: a "DONE" claim is then not believed.
-    func frontMatches(speech: String) -> Bool {
-        guard !dryRun, !fakeShots, let (_, url) = appNamed(in: speech) else { return true }
-        return NSWorkspace.shared.frontmostApplication?.bundleURL?.standardizedFileURL == url.standardizedFileURL
-    }
-
     /// The title of an app's focused window, read through accessibility (nil when the app gives none).
     static func windowTitle(pid: pid_t) -> String? {
         let app = AXUIElementCreateApplication(pid)

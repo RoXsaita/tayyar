@@ -1,0 +1,474 @@
+import AppKit
+
+/// One step, as the model writes it: one line of text.
+enum Cmd: Equatable {
+    enum Target: Equatable { case id(Int), xy(Double, Double) }
+    case open(String)
+    case url(String)
+    case click(Target, count: Int, right: Bool)
+    case set(Int, String)
+    case type(String)
+    case key(String)
+    case menu([String])
+    case scroll(String, Double, Int?)
+    case drag(Target, Target)
+    case window(Int, String)
+    case find(String)
+    case read
+    case look
+    case point(Int, String)
+    case confirm(String)
+    case ask(String)
+    case say(String)
+
+    /// Reads one line. Throws a reason that the model can use.
+    static func parse(_ line: String) throws -> Cmd {
+        let l = line.trimmingCharacters(in: .whitespaces)
+        let verb = String(l.prefix { !$0.isWhitespace }).lowercased()
+        let rest = String(l.dropFirst(verb.count)).trimmingCharacters(in: .whitespaces)
+        let words = rest.split(whereSeparator: \.isWhitespace).map(String.init)
+        func target(_ s: String) throws -> Target {
+            if let i = elID(s) { return .id(i) }
+            let n = s.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            guard n.count == 2 else { throw ToolFail("\(s) is not an id such as e12 or a point such as 400,300.") }
+            return .xy(n[0], n[1])
+        }
+        func needText() throws -> String {
+            let t = unquote(rest)
+            guard !t.isEmpty else { throw ToolFail("\(verb) needs text.") }
+            return t
+        }
+        switch verb {
+        case "open": return .open(try needText())
+        case "url": return .url(try needText())
+        case "click", "double", "right", "triple":
+            guard let w = words.first else { throw ToolFail("\(verb) needs an id.") }
+            let t = words.count == 2 && Double(words[0]) != nil ? Target.xy(Double(words[0])!, Double(words[1]) ?? 0) : try target(w)
+            return .click(t, count: verb == "double" ? 2 : verb == "triple" ? 3 : 1, right: verb == "right")
+        case "clickxy":
+            let n = rest.split(whereSeparator: { $0 == " " || $0 == "," }).compactMap { Double($0) }
+            guard n.count == 2 else { throw ToolFail("clickxy needs x and y.") }
+            return .click(.xy(n[0], n[1]), count: 1, right: false)
+        case "set":
+            guard let w = words.first, let i = elID(w) else { throw ToolFail("set needs an id and a text.") }
+            return .set(i, unquote(String(rest.dropFirst(w.count)).trimmingCharacters(in: .whitespaces)))
+        case "type": return .type(try needText())
+        case "key", "keys", "press": return .key(try needText())
+        case "menu": return .menu(try needText().split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) })
+        case "scroll":
+            guard let d = words.first?.lowercased(), ["up", "down", "left", "right"].contains(d) else { throw ToolFail("scroll needs up, down, left or right.") }
+            return .scroll(d, words.dropFirst().compactMap(Double.init).first ?? 1, words.dropFirst().compactMap(elID).first)
+        case "drag":
+            guard words.count >= 2 else { throw ToolFail("drag needs two places.") }
+            return .drag(try target(words[0]), try target(words[1]))
+        case "window":
+            guard words.count >= 2, let i = Int(words[0].drop { !$0.isNumber }) else { throw ToolFail("window needs an id such as w2 and a place.") }
+            return .window(i, words[1].lowercased())
+        case "find": return .find(try needText())
+        case "read": return .read
+        case "look": return .look
+        case "point":
+            guard let w = words.first, let i = elID(w) else { throw ToolFail("point needs an id.") }
+            return .point(i, unquote(String(rest.dropFirst(w.count)).trimmingCharacters(in: .whitespaces)))
+        case "confirm": return .confirm(try needText())
+        case "ask": return .ask(try needText())
+        case "say": return .say(try needText())
+        default: throw ToolFail("There is no command \(verb).")
+        }
+    }
+
+    static func elID(_ s: String) -> Int? {
+        let t = s.trimmingCharacters(in: CharacterSet(charactersIn: "#[]"))
+        guard t.lowercased().hasPrefix("e"), let i = Int(t.dropFirst()) else { return nil }
+        return i
+    }
+
+    /// From the first quote to the last one, so quotes inside a text are fine. \n, \t and \" work inside.
+    static func unquote(_ s: String) -> String {
+        guard s.count >= 2, let a = s.firstIndex(of: "\""), a == s.startIndex, let b = s.lastIndex(of: "\""), b > a else { return s }
+        var out = "", esc = false
+        for c in s[s.index(after: a)..<b] {
+            if esc { out.append(c == "n" ? "\n" : c == "t" ? "\t" : c); esc = false }
+            else if c == "\\" { esc = true } else { out.append(c) }
+        }
+        return out
+    }
+
+    /// Only these may leave the screen as it was.
+    var isAction: Bool {
+        switch self { case .find, .read, .look, .point, .confirm, .ask, .say: return false; default: return true }
+    }
+}
+
+/// The safety rules that do not depend on the model.
+enum Guard {
+    enum Level { case free, countdown(String), never(String) }
+
+    static let pay = ["buy", "pay", "purchase", "place order", "place your order", "checkout", "check out", "order now", "subscribe and pay", "confirm payment", "transfer", "send money", "buy now", "complete order", "complete purchase"]
+    static let risky = ["send", "post", "publish", "submit", "delete", "remove", "erase", "empty", "discard", "unsubscribe", "sign out", "log out",
+                        "move to trash", "move to bin", "trash", "bin", "tweet", "reply all", "deploy", "merge", "invite", "share now", "schedule send", "archive repository", "uninstall", "reset", "إرسال", "حذف", "نشر"]
+
+    static func label(_ text: String) -> Level {
+        let t = " " + text.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : " " }.joined().split(separator: " ").joined(separator: " ") + " "
+        // A short label is a button. A long one is a row of text that only mentions the word.
+        guard t.split(separator: " ").count <= 5 else { return .free }
+        for p in pay where t.hasPrefix(" " + p + " ") { return .never(text) }
+        for r in risky where t.hasPrefix(" " + r + " ") { return .countdown(text) }
+        return .free
+    }
+
+    static let terminals: Set<String> = ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty", "net.kovidgoyal.kitty"]
+}
+
+/// Runs commands on the Mac. Each action leaves a wait that the next one pays, so the last step of a task ends at once.
+@MainActor final class Runner {
+    let exec: Executor
+    let reader: ScreenReader
+    let hud: HUD
+    var known: [Int: El] = [:]            // every element the model has seen in this conversation
+    var snap = Snapshot()                 // the latest listing
+    var stopped: Bool { get { exec.stopped } set { exec.stopped = newValue } }
+    var confirmed = false                 // the user let the countdown pass; good for the next risky step only
+    var countdownSeconds = 3.0
+    var countdownActive = false, countdownStopped = false
+    var heard = ""
+    private var owed: Wait = .none
+    var lastWasClick = false
+    var image: String?                    // a picture that the model asked for
+
+    enum Wait { case none, quick, page(pid_t?, String?, String), app }
+    struct UserStopped: Error {}
+
+    init(exec: Executor, reader: ScreenReader, hud: HUD) { self.exec = exec; self.reader = reader; self.hud = hud }
+
+    func learn(_ s: Snapshot) { snap = s; for e in s.els { known[e.id] = e } }
+    func forget() { known = [:]; snap = Snapshot(); owed = .none; confirmed = false }
+
+    var front: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
+
+    func el(_ i: Int) throws -> El {
+        guard let e = known[i] else { throw ToolFail("There is no e\(i) in the list.") }
+        return e
+    }
+
+    // MARK: waits
+
+    /// Waits until the Mac is ready for the next step. Returns early when nothing moves.
+    func settle() async {
+        let w = owed; owed = .none
+        guard !exec.dryRun else { return }
+        switch w {
+        case .none, .app: return
+        case .quick:
+            guard let pid = front?.processIdentifier else { return }
+            try? await Task.sleep(nanoseconds: 45_000_000)
+            var last = await reader.pulse(pid: pid)
+            for _ in 0..<8 {
+                try? await Task.sleep(nanoseconds: 35_000_000)
+                let now = await reader.pulse(pid: front?.processIdentifier ?? pid)
+                if now == last { return }
+                last = now
+            }
+        case .page(let pid, let before, let host):
+            await exec.pageLoaded(pid: pid, before: before, host: host)
+        }
+    }
+
+    /// The listing after the last step, when the window has stopped changing.
+    func freshSnapshot(cap: Double = 1.0) async -> Snapshot {
+        await settle()
+        let t0 = Date()
+        var s = await reader.snapshot()
+        while !stopped {
+            let wait = s.loading ? 4.0 : cap
+            guard Date().timeIntervalSince(t0) < wait else { break }
+            try? await Task.sleep(nanoseconds: 70_000_000)
+            let n = await reader.snapshot()
+            let same = n.signature == s.signature
+            s = n
+            if same && !s.loading { break }
+        }
+        return s
+    }
+
+    // MARK: gate
+
+    /// The countdown. Returns when the user let it pass, throws when the user stopped it.
+    func countdown(_ what: String) async throws {
+        countdownActive = true; countdownStopped = false
+        defer { countdownActive = false }
+        hud.countdownSeconds = countdownSeconds
+        let t0 = Date()
+        var shown = -1
+        while Date().timeIntervalSince(t0) < countdownSeconds {
+            if countdownStopped || stopped || Task.isCancelled { Log.write("countdown stopped: \(what)"); throw UserStopped() }
+            let left = Int((countdownSeconds - Date().timeIntervalSince(t0)).rounded(.up))
+            if left != shown { shown = left; hud.show("▲ \(what)", "In \(left)… press Esc to stop") }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        if countdownStopped || stopped { throw UserStopped() }
+        Log.write("countdown passed: \(what)")
+    }
+
+    func gate(_ level: Guard.Level) async throws {
+        switch level {
+        case .free: return
+        case .never(let what): throw ToolFail("Tayyar never pays or buys. Tell the user to press \"\(what)\" themself.")
+        case .countdown(let what):
+            if confirmed { confirmed = false; return }
+            try await countdown(what)
+        }
+    }
+
+    // MARK: run
+
+    func run(_ c: Cmd) async throws -> String {
+        if stopped { throw UserStopped() }
+        if c.isAction { await settle(); if stopped { throw UserStopped() } }
+        lastWasClick = false
+        switch c {
+        case .open(let n):
+            let r = try await exec.openApp(n)
+            if let a = front { reader.wake(a) }
+            owed = .quick
+            return r
+        case .url(let u):
+            hud.show("◆ Opening \(URL(string: u)?.host ?? "the page")", heard)
+            if let link = Executor.webURL(u), Executor.gmailCompose(link) { return try await exec.openURL(u) }
+            let p = try exec.startURL(u)
+            owed = .page(p.pid, p.before, p.host)
+            return "OK"
+        case .click(let t, let count, let right): return try await click(t, count, right)
+        case .set(let i, let text): return try await set(i, text)
+        case .type(let t):
+            let f = await reader.focus(pid: front?.processIdentifier ?? 0)
+            if f?.secure == true { throw ToolFail("This is a password field. Tayyar does not type passwords. Tell the user to type it.") }
+            if let b = front?.bundleIdentifier, Guard.terminals.contains(b), t.contains("\n") { try await gate(.countdown("Run in Terminal")) }
+            let text = Executor.calcFix(t, frontBundle: front?.bundleIdentifier)
+            hud.show("◆ Typing", String(text.prefix(90)))
+            exec.magic?.say("⌨︎  " + String(text.prefix(60)))
+            await exec.typeText(text)
+            exec.calcHasResult = front?.bundleIdentifier == "com.apple.calculator" && text.hasSuffix("=")
+            owed = .quick
+            return "OK"
+        case .key(let k): return try await key(k)
+        case .menu(let path):
+            guard let pid = front?.processIdentifier, !path.isEmpty else { throw ToolFail("menu needs a path such as File > Save.") }
+            try await gate(Guard.label(path.last!))
+            hud.show("◆ " + path.joined(separator: " › "), heard)
+            if exec.dryRun { exec.trace.append("menu \(path)"); return "OK" }
+            switch await reader.menu(path, pid: pid) {
+            case .pressed: owed = .quick; return "OK"
+            case .disabled(let t): throw ToolFail("The menu item \"\(t)\" is grey now.")
+            case .missing(let have): throw ToolFail("No such menu item. Here are the items at that level: " + have.prefix(40).joined(separator: ", "))
+            }
+        case .scroll(let dir, let pages, let i):
+            var frame = snap.windowFrame
+            if let i { let e = try el(i); frame = await reader.locate(e, window: .zero) ?? e.frame }
+            hud.show("◆ Scroll \(dir)", heard)
+            await exec.scroll(dir, pages: max(0.1, min(30, pages)), in: frame)
+            owed = .quick
+            return "OK"
+        case .drag(let a, let b):
+            let p = try await place(a), q = try await place(b)
+            hud.show("◆ Drag", heard)
+            await exec.drag(p, q)
+            owed = .quick
+            return "OK"
+        case .window(let i, let where_):
+            guard let w = snap.windows.first(where: { $0.id == i }) else { throw ToolFail("There is no window w\(i).") }
+            hud.show("◆ \(w.app): \(where_)", heard)
+            if exec.dryRun { exec.trace.append("window \(i) \(where_)"); return "OK" }
+            if where_ == "close" { try await gate(.countdown("Close \(w.title.isEmpty ? w.app : w.title)")) }
+            let ok = await reader.place(w, where_, screen: Runner.usable())
+            if where_ == "front" || ["left", "right", "top", "bottom", "full"].contains(where_) {
+                NSRunningApplication(processIdentifier: w.pid)?.activate()
+            }
+            owed = .quick
+            guard ok else { throw ToolFail("This window does not allow \(where_).") }
+            return "OK"
+        case .find(let q):
+            hud.show("◆ Looking for “\(q.prefix(40))”", heard)
+            await settle()
+            let hits = await reader.find(q, pid: front?.processIdentifier ?? 0)
+            for h in hits { known[h.id] = h }
+            return hits.isEmpty ? "Nothing in this window has \"\(q)\"." : "Found (some can be out of view; click brings them into view):\n" + hits.map(\.line).joined(separator: "\n")
+        case .read:
+            hud.show("◆ Reading", heard)
+            await settle()
+            let t = await reader.readAll(pid: front?.processIdentifier ?? 0)
+            return t.isEmpty ? "No text could be read here. Use look." : "[text of the window]\n\(t)\n[/text]"
+        case .look:
+            hud.show("◆ Looking", heard)
+            await settle()
+            image = try await exec.capture(region: nil)
+            return "The picture is below. Its pixels are the same x,y that click takes (\(exec.shotW)x\(exec.shotH))."
+        case .point(let i, let note):
+            let e = try el(i)
+            let f = await reader.locate(e, window: snap.windowFrame) ?? e.frame
+            exec.magic?.mark(.circle, rect: f, text: note)
+            return "OK"
+        case .confirm(let what):
+            try await countdown(what)
+            confirmed = true
+            return "The user let it pass."
+        case .ask, .say: return "OK"
+        }
+    }
+
+    /// The part of the main screen between the menu bar and the Dock, in top-left points.
+    static func usable() -> CGRect {
+        guard let s = NSScreen.screens.first else { return CGDisplayBounds(CGMainDisplayID()) }
+        let v = s.visibleFrame
+        return CGRect(x: v.minX, y: s.frame.height - v.maxY, width: v.width, height: v.height)
+    }
+
+    func place(_ t: Cmd.Target) async throws -> CGPoint {
+        switch t {
+        case .xy(let x, let y):
+            let p = CGPoint(x: exec.screen.minX + x * exec.k, y: exec.screen.minY + y * exec.k)
+            guard exec.screen.contains(p) else { throw ToolFail("The point \(Int(x)),\(Int(y)) is outside the screen.") }
+            return p
+        case .id(let i):
+            let e = try el(i)
+            guard let f = await reader.locate(e, window: snap.windowFrame) else { throw ToolFail("e\(i) is not on the screen any more.") }
+            return CGPoint(x: f.midX, y: f.midY)
+        }
+    }
+
+    private func click(_ t: Cmd.Target, _ count: Int, _ right: Bool) async throws -> String {
+        var name = ""
+        if case .id(let i) = t {
+            let e = try el(i)
+            name = e.label
+            if e.state.contains("disabled") { throw ToolFail("e\(i) \"\(e.label)\" is disabled now.") }
+            if !right, !["row", "text", "heading", "field", "textarea"].contains(e.role) { try await gate(Guard.label(e.label)) }
+        }
+        hud.show("◆ " + (right ? "Right-click" : count == 2 ? "Double-click" : "Click") + (name.isEmpty ? "" : " “\(name.prefix(44))”"), heard)
+        if exec.dryRun { exec.trace.append("click \(t) x\(count)\(right ? " right" : "")"); lastWasClick = true; return "OK" }
+        var p = try await place(t)
+        if case .id(let i) = t {
+            let e = known[i]!
+            let sees = await reader.hits(e.ax, at: p)
+            if !exec.screen.contains(p) || !sees {
+                // Something covers it, or it is off the screen: press it through accessibility.
+                if count == 1, !right, await reader.press(e.ax) { owed = .quick; lastWasClick = true; return "OK" }
+                guard exec.screen.contains(p) else { throw ToolFail("e\(i) is off the screen and cannot be pressed.") }
+            }
+            // Wide rows: click near the start, where the name is, not on an empty middle.
+            if e.role == "row", e.frame.width > 500, let f = await reader.locate(e, window: snap.windowFrame) { p.x = f.minX + min(f.width * 0.45, 420) }
+        }
+        exec.magic?.say(right ? "Right-click" : count == 2 ? "Double-click" : "Click")
+        await exec.click(at: p, button: right ? .right : .left, count: count, flags: [])
+        owed = .quick; lastWasClick = true
+        return "OK"
+    }
+
+    private func set(_ i: Int, _ text: String) async throws -> String {
+        let e = try el(i)
+        if e.secure { throw ToolFail("This is a password field. Tayyar does not type passwords. Tell the user to type it.") }
+        guard ["field", "textarea", "combo", "searchfield"].contains(e.role) else { throw ToolFail("e\(i) is a \(e.role), not a field. Click it first, then use type.") }
+        if e.role == "textarea" && e.value.count > 150 { throw ToolFail("e\(i) already has a long text, and set would replace all of it. Click it and use type, or use key cmd+a first if the user wants to replace it.") }
+        hud.show("◆ Typing", String(text.prefix(90)))
+        if exec.dryRun { exec.trace.append("set e\(i) \(text)"); return "OK" }
+        let p = try await place(.id(i))
+        await exec.click(at: p, button: .left, count: 1, flags: [])
+        for _ in 0..<10 {           // until the field has the focus
+            try? await Task.sleep(nanoseconds: 25_000_000)
+            if let f = await reader.focus(pid: front?.processIdentifier ?? 0) {
+                if f.secure { throw ToolFail("This is a password field. Tayyar does not type passwords.") }
+                if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(f.role) { break }
+            }
+        }
+        await exec.press(parseCombo("cmd+a")!)
+        if text.isEmpty { await exec.press(parseCombo("backspace")!) } else { exec.magic?.say("⌨︎  " + String(text.prefix(60))); await exec.typeText(text) }
+        owed = .quick
+        return "OK"
+    }
+
+    private func key(_ k: String) async throws -> String {
+        // "down x5" or "down 5" means five presses.
+        var t = k, n = 1
+        if let m = k.range(of: #"\s+[x×]?\s*(\d{1,3})$"#, options: .regularExpression), let v = Int(k[m].drop { !$0.isNumber }), parseCombo(String(k[..<m.lowerBound])) != nil, v > 1 || k.contains("x") {
+            n = min(100, v); t = String(k[..<m.lowerBound])
+        }
+        guard let combos = parseCombo(t).map({ [$0] }) ?? parseKeySequence(t) else {
+            throw ToolFail("Unknown key \(k). Use names like cmd+t, return, tab, escape, up; several keys go in one line with spaces.")
+        }
+        let bundle = front?.bundleIdentifier ?? ""
+        if combos.contains(where: isRiskyCombo) { try await gate(.countdown("Press \(prettyKeys(t))")) }
+        if Guard.terminals.contains(bundle), combos.contains(where: { $0.code == 36 || $0.code == 76 }) { try await gate(.countdown("Run in Terminal")) }
+        if combos.contains(where: { $0.flags.contains(.maskCommand) && $0.code == 12 }) { try await gate(.countdown("Quit \(front?.localizedName ?? "the app")")) }
+        // In Calculator, Return after a sum that ended in "=" repeats the last operation and spoils the result.
+        if exec.calcHasResult, bundle == "com.apple.calculator", combos.count == 1, combos[0].flags.isEmpty, [36, 76, 24].contains(Int(combos[0].code ?? 0)) { return "OK" }
+        exec.calcHasResult = false
+        hud.show("◆ \(prettyKeys(t).prefix(40))" + (n > 1 ? " ×\(n)" : ""), heard)
+        exec.magic?.say(combos.count > 1 ? combos.prefix(8).map { prettyKeys($0.label) }.joined(separator: " ") : prettyKeys(t) + (n > 1 ? "  ×\(n)" : ""))
+        for _ in 0..<n {
+            for c in combos {
+                if stopped { throw UserStopped() }
+                await exec.press(c)
+                if combos.count > 1 && !exec.dryRun { try? await Task.sleep(nanoseconds: 10_000_000) }
+            }
+        }
+        owed = .quick
+        return combos.count * n > 1 ? "Pressed \(combos.count * n) keys." : "OK"
+    }
+}
+
+// MARK: more actions for the executor
+
+extension Executor {
+    /// Scrolls by window heights, in small steps, so apps that load as you scroll keep up.
+    func scroll(_ dir: String, pages: Double, in frame: CGRect) async {
+        if dryRun { trace.append("scroll \(dir) \(pages)"); return }
+        let area = frame.isEmpty ? screen : frame.intersection(screen)
+        let p = CGPoint(x: area.midX, y: area.midY)
+        if !area.insetBy(dx: 8, dy: 8).contains(cursor()) || !area.isEmpty { await moveTo(p, dragging: false) }
+        let vertical = dir == "up" || dir == "down"
+        var left = (vertical ? area.height : area.width) * 0.82 * pages
+        let sign: Double = dir == "up" || dir == "left" ? 1 : -1
+        while left > 1 && !stopped {
+            let step = min(left, max(120, left / 6))
+            left -= step
+            let d = Int32((sign * step).rounded())
+            post(CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: vertical ? d : 0, wheel2: vertical ? 0 : d, wheel3: 0))
+            try? await Task.sleep(nanoseconds: 9_000_000)
+        }
+    }
+
+    func drag(_ a: CGPoint, _ b: CGPoint) async {
+        if dryRun { trace.append("drag"); return }
+        await moveTo(a, dragging: false)
+        post(mouse(.leftMouseDown, at: a, flags: [])); mouseIsDown = true
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        await moveTo(b, dragging: true, minSteps: 14)
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        post(mouse(.leftMouseUp, at: b, flags: [])); mouseIsDown = false
+    }
+
+    /// Opens a link and returns at once. `pageLoaded` waits for the page, only if a next step needs it.
+    func startURL(_ text: String) throws -> (pid: pid_t?, before: String?, host: String) {
+        guard let url = Executor.webURL(text) else { throw ToolFail("Give a full https:// address.") }
+        magic?.say("↗︎  " + (url.host ?? "link"))
+        if dryRun { trace.append("url \(text)"); return (nil, nil, url.host ?? "") }
+        let browser = NSWorkspace.shared.urlForApplication(toOpen: url).flatMap { running($0) }
+        let before = browser.flatMap { Executor.windowTitle(pid: $0.processIdentifier) }
+        guard NSWorkspace.shared.open(url) else { throw ToolFail("The browser did not open this address.") }
+        lastInputAt = Date()
+        return (browser?.processIdentifier, before, url.host ?? "")
+    }
+
+    func pageLoaded(pid: pid_t?, before: String?, host: String) async {
+        let t0 = Date()
+        guard let pid else { await settle(cap: 4, frames: 4, minTime: 0.6); return }
+        var changed = false
+        while Date().timeIntervalSince(t0) < 4 && !stopped {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            guard let now = Executor.windowTitle(pid: pid) else { break }
+            if now != before { changed = true }
+            if changed && !Executor.loadingTitle(now, host: host) { break }
+        }
+        Log.write(String(format: "page ready after %.2fs", Date().timeIntervalSince(t0)))
+    }
+}
