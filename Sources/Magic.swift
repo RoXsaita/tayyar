@@ -55,8 +55,10 @@ import QuartzCore
     }
 
     /// Fly to a point on a soft curve. Returns the travel time, so a press can land when the plane arrives.
+    private var landsAt: CFTimeInterval = 0, trips = 0
     @discardableResult
     func glide(to p: CGPoint) -> CFTimeInterval {
+        trips += 1
         var from = plane.presentation()?.position ?? plane.position
         if !flying {
             flying = true
@@ -67,6 +69,7 @@ import QuartzCore
         let dx = p.x - from.x, dy = p.y - from.y, dist = hypot(dx, dy)
         guard dist > 3 else { still { plane.position = p }; return 0 }
         let travel = min(0.34, max(0.13, Double(dist) / 2600))
+        landsAt = CACurrentMediaTime() + travel
         // The curve bends to one side, a little more on long flights.
         let bend = min(110, dist * 0.2) * (dx >= 0 ? -1 : 1)
         let mid = CGPoint(x: from.x + dx * 0.5 - dy / dist * bend, y: from.y + dy * 0.5 + dx / dist * bend)
@@ -353,6 +356,16 @@ import QuartzCore
         if on { working(true) }
     }
 
+    private func goHome() {
+        guard flying else { return }
+        flying = false
+        if let h = hud, h.visible, !Brand.calm {
+            plane.ease("position", to: NSValue(point: h.hangar), 0.26, .easeIn)
+            plane.ease("transform.scale", to: 0.3, 0.26, .easeIn)
+        }
+        plane.ease("opacity", to: Float(0), 0.1, delay: 0.18)
+    }
+
     func working(_ on: Bool) {
         for (i, e) in edges.enumerated() {
             guard let g = e.sublayers?.first else { continue }
@@ -376,13 +389,9 @@ import QuartzCore
             pageDone()
             if let g = iconLayer { iconLayer = nil; g.fadeAway(0.2) }
             guard flying else { return }
-            flying = false
-            // The plane flies home.
-            if let h = hud, h.visible, !Brand.calm {
-                plane.ease("position", to: NSValue(point: h.hangar), 0.26, .easeIn)
-                plane.ease("transform.scale", to: 0.3, 0.26, .easeIn)
-            }
-            plane.ease("opacity", to: Float(0), 0.1, delay: 0.18)
+            // A short task can end while the plane is still on its way: it lands first, and then flies home.
+            let trip = trips
+            after(max(0, landsAt + 0.3 - CACurrentMediaTime())) { [weak self] in if let self, self.trips == trip { self.goHome() } }
         }
     }
 
