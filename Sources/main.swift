@@ -80,7 +80,7 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 3.3.2 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.4 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }

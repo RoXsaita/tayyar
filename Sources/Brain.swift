@@ -5,7 +5,7 @@ struct APIError: Error { let status: Int; let msg: String }
 /// One request to the model, read as a stream. It can start before the user has finished talking:
 /// its lines wait in `events` and nothing runs until the user's final words are the same as `words`.
 final class Turn {
-    enum Event { case line(Int, String), text(String), end(Result) }
+    enum Event { case line(Int, String), text(String), title(String, Date), end(Result) }
     struct Result { var content: [[String: Any]] = []; var tools: [String] = []; var stop = ""; var usage: [String: Any] = [:]; var error: Error? }
     let words: String
     var user: [[String: Any]]              // the new user message
@@ -124,7 +124,7 @@ struct LineReader {
     key <keys>                 press keys: cmd+t, return, escape, "down down return", "down x5"
     hold <keys> [seconds]      keep one or more keys down, like fingers: "hold up", "hold up left 0.8". With seconds it lets these keys go after that time. Without, they stay down, also while you wait for the next screen, until release. Keys that were already down stay down
     release [keys]             let these keys go, or all
-    wait <seconds>             wait; held keys stay down
+    wait <seconds>             only while a game runs, or when you looked and something still loads. Never after open, url or click, because the app waits for these by itself. It ends early when the screen stands still. Held keys stay down
     menu <Menu > Item>         choose a menu item of the front app
     scroll <up|down|left|right> <pages> [id]
     drag <id or x,y> <id or x,y>
@@ -187,8 +187,27 @@ struct LineReader {
         ]
         // Sonnet 5.5 can switch off the thinking before a reply. The newer models always decide themselves; low effort keeps it short.
         b["thinking"] = ["type": cfg.model.contains("sonnet-5-5") ? "between_tools" : "adaptive"]
+        if titles, cfg.model.contains("sonnet-5-5") == false { b["thinking"] = ["type": "adaptive", "display": "titles"] }
         if cfg.fallbacks { b["fallbacks"] = "default" }
         return b
+    }
+
+    /// Claude sends a few words about what it is thinking. Off when the API refuses this once.
+    lazy var titles = cfg.titles
+    static let titlesBeta = "thinking-display-titles-2026-12-01"
+
+    /// A title for the card: short, in one line, and without anything private. Nil when it should not be shown.
+    static func title(_ raw: String) -> String? {
+        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let l = t.last, ".…:;,".contains(l) { t.removeLast() }
+        guard t.count >= 3, !t.contains("\n"), t.filter(\.isNumber).count < 4, t.first(where: \.isLetter)?.isASCII == true else { return nil }
+        guard t.firstMatch(of: /@|:\/\/|["“”„«»`]|(^|\s)['‘]|\b[\w\-]+\.[A-Za-z]{2,}\b/) == nil else { return nil }
+        // Some are about Claude itself and mean nothing to the user.
+        guard t.firstMatch(of: /(?i)\b(tools?|prompts?|instructions?|commands?|repl(y|ies)|responses?|languages?)\b/) == nil else { return nil }
+        guard t.count > 44 else { return t }
+        var words = t.prefix(45).split(separator: " ").dropLast()
+        while let l = words.last, l.hasSuffix("'s") || ["the", "a", "an", "of", "to", "for", "in", "on", "at", "and", "or", "with", "each", "its", "from", "into", "between", "across", "against", "that", "is"].contains(l.lowercased()) { words.removeLast() }
+        return words.count < 2 ? nil : words.joined(separator: " ") + "…"
     }
 
     // MARK: listening
@@ -310,7 +329,7 @@ struct LineReader {
     func begin(_ t: String) {
         building?.cancel(); dropSpec()
         let st = snapTask
-        if Date().timeIntervalSince(lastUse) > cfg.keepSessionSeconds || tokens > 90_000 { fresh() }
+        if Date().timeIntervalSince(lastUse) > cfg.keepSessionSeconds || tokens > cfg.keepSessionTokens { fresh() }
         // The turn is made when the listing is there; the wrapper keeps the order.
         let words = Brain.norm(t)
         pendingWords = words
@@ -384,7 +403,8 @@ struct LineReader {
         req.httpMethod = "POST"; req.timeoutInterval = 60
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
-        if cfg.fallbacks { req.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta") }
+        let betas = (cfg.fallbacks ? ["server-side-fallback-2026-07-01"] : []) + (titles ? [Brain.titlesBeta] : [])
+        if !betas.isEmpty { req.setValue(betas.joined(separator: ","), forHTTPHeaderField: "anthropic-beta") }
         guard auth.apply(to: &req, forceRefresh: refreshAuth) else { throw APIError(status: 401, msg: "Not signed in to the Claude API. Run: ant auth login") }
         refreshAuth = false
         req.httpBody = data
@@ -429,6 +449,10 @@ struct LineReader {
                 let st = (error as? APIError)?.status ?? -1
                 Log.write("request failed (\(st)): \((error as? APIError)?.msg.prefix(200).description ?? error.localizedDescription)")
                 let again = !got && attempt < 3 && (st == 401 || st == 429 || st >= 500 || st == -1)
+                if st == 400, !got, titles, let m = (error as? APIError)?.msg, m.contains("display") || m.contains("beta") || m.contains("titles") {
+                    titles = false                       // the line about the thinking is extra: go on without it
+                    if let d = try? JSONSerialization.data(withJSONObject: body(turn.user)) { data = d; continue }
+                }
                 if Brain.spoiled(error), !got, !renewed, !messages.isEmpty, let again = turn.again {
                     // The old conversation is not usable any more, and nothing was done yet: ask once more, in a new one.
                     renewed = true
@@ -467,7 +491,10 @@ struct LineReader {
                 guard let dl = e["delta"] as? [String: Any], var b = blocks[i] else { continue }
                 switch dl["type"] as? String {
                 case "text_delta": b["text"] = (b["text"] as? String ?? "") + (dl["text"] as? String ?? "")
-                case "thinking_delta": b["thinking"] = (b["thinking"] as? String ?? "") + (dl["thinking"] as? String ?? "")
+                case "thinking_delta":
+                    let s = dl["thinking"] as? String ?? ""
+                    b["thinking"] = (b["thinking"] as? String ?? "") + s
+                    if titles, let t = Brain.title(s) { turn.out.yield(.title(t, Date())) }
                 case "signature_delta": b["signature"] = (b["signature"] as? String ?? "") + (dl["signature"] as? String ?? "")
                 case "input_json_delta":
                     let p = dl["partial_json"] as? String ?? ""
@@ -590,11 +617,22 @@ struct LineReader {
         var failed = false, skipped = 0, text = "", stoppedByUser = false
         runner.learn(turn.snap); shown = turn.snap
         notes = []; opened = nil
-        var ended: Turn.Result?
+        var ended: Turn.Result?, free = Date.distantPast
+        // After the last step the card says that Claude thinks again.
+        let idle = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if !Task.isCancelled, let s = self, s.running, !s.runner.stopped { s.hud.think(nil, words) }
+        }
+        defer { idle.cancel() }
         for await ev in turn.events {
+            if case .line = ev { idle.cancel() }
             switch ev {
+            case .title(let t, let at):
+                // A title that came while a step was running is old.
+                if at > free, !failed, res.said == nil, res.ask == nil, !runner.stopped { idle.cancel(); hud.think(t, words) }
             case .text(let s): text += s
             case .line(let k, let l):
+                defer { free = Date() }
                 if failed || res.said != nil || res.ask != nil { skipped += 1; continue }
                 if Task.isCancelled || runner.stopped { failed = true; stoppedByUser = true; continue }
                 do {

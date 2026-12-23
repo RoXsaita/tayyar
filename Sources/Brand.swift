@@ -174,6 +174,18 @@ extension CALayer {
         layer.addSublayer(inner)
     }
 
+    /// A still picture of the words as they are now, in the same place.
+    func copy() -> CALayer? {
+        guard !shown.isEmpty, layer.bounds.width > 1, layer.bounds.height > 1 else { return nil }
+        let k = Brand.scale, b = layer.bounds
+        guard let ctx = CGContext(data: nil, width: Int(b.width * k), height: Int(b.height * k), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.translateBy(x: 0, y: b.height * k); ctx.scaleBy(x: k, y: -k); ctx.translateBy(x: -b.minX, y: -b.minY)
+        layer.render(in: ctx)
+        guard let img = ctx.makeImage() else { return nil }
+        let l = CALayer(); l.anchorPoint = .zero; l.contentsScale = k; l.contents = img; l.frame = layer.frame
+        return l
+    }
+
     static func lineHeight(_ f: NSFont) -> CGFloat { (f.pointSize * 1.42).rounded() }
 
     static func plan(_ text: String, _ font: NSFont, width: CGFloat, rtl: Bool) -> Plan {

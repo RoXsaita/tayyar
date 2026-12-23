@@ -365,6 +365,7 @@ enum Guard {
         switch c { case .hold, .release, .wait, .look: break; default: holdChecked = nil }      // the focus may have moved
         if exec.postTo != nil, !Runner.withKeysDown(c) { switch c { case .say, .ask: break; default: throw ToolFail("Only keys work in this test.") } }
         if c.isAction, !Runner.keepsDraft(c) { ownDraft = nil }
+        if c.isAction { if case .wait = c {} else { cutShort = false } }
         if c.isAction {
             await settle(); if stopped { throw UserStopped() }
             pass = confirmed.flatMap { Date().timeIntervalSince($0.at) < 6 ? $0.text : nil }
@@ -419,7 +420,15 @@ enum Guard {
             return holder.isDown ? "Keys down now: \(holder.names)" : "OK"
         case .wait(let s):
             if exec.dryRun { exec.trace.append("wait \(s)"); return "OK" }
-            try await holder.pause(until: Date().addingTimeInterval(min(Holder.longest, s)))
+            let end = min(Holder.longest, s)
+            // While no key is down, the wait is over when the screen stands still. A second wait in a row takes its full time.
+            if !holder.isDown, !holder.used, !cutShort, end > 1 {
+                let t = await exec.still(cap: end)
+                if stopped { throw UserStopped() }
+                if t < end - 0.2 { cutShort = true; return String(format: "the screen stood still after %.1f s. If something still loads, wait again", t) }
+                return "OK"
+            }
+            try await holder.pause(until: Date().addingTimeInterval(end))
             return "OK"
         case .menu(let path):
             guard let pid = front?.processIdentifier, !path.isEmpty else { throw ToolFail("menu needs a path such as File > Save.") }
@@ -651,6 +660,7 @@ enum Guard {
         }
     }
 
+    private var cutShort = false            // the last wait ended early
     private(set) var holdChecked: (pid: pid_t, at: Date)?
     /// A letter that is held in a text field would write itself many times, and space can press a button.
     private func gateHold(_ codes: [CGKeyCode]) async throws {

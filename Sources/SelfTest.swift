@@ -412,6 +412,22 @@ import AppKit
                 check(w.sent.count == 2 && said.contains("credit"), "no credit: \(w.sent.count) \(said)")
             }
         }
+        // What Claude is thinking about: only short lines without anything private
+        do {
+            for (a, b) in [("Reading the grid.\n", "Reading the grid"), ("Working out the empty cells in the lower left box.", "Working out the empty cells in the lower…"), ("Finding tomorrow's gym entry", "Finding tomorrow's gym entry")] { check(Brain.title(a) == b, "title: \(Brain.title(a) ?? "nil")") }
+            for a in ["", "\n", "Writing to dana@example.com", "Opening https://example.com/a", "Going to example.com", "Typing \"see you at nine\"", "Checking code 48213", "Typing 'hello there'", "أفكر في الجواب", "Deciding the reply's language", "Checking whether a tool result's text is true"] { check(Brain.title(a) == nil, "no title: \(a)") }
+            var r = reply("key down\nsay \"Done.\"")
+            r.insert("data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Reading the grid.\\n\"}}", at: 2)
+            let w = Wire([r, reply("say \"Two.\"", id: "t2")]); w.strict = true
+            let b = brain(w, a); b.final("go down in the list"); await finish(b)
+            b.snapTask = Task { a }; b.final("and what is there"); await finish(b)
+            let m = w.sent[1]["messages"] as! [[String: Any]], c = m[1]["content"] as! [[String: Any]]
+            check(c[0]["thinking"] as? String == "Reading the grid.\n" && c[0]["signature"] as? String == "sig", "the title goes back as it came: \(c[0])")
+            check((w.sent[0]["thinking"] as? [String: String])?["display"] == "titles", "titles are asked for")
+            let v = Wire([reply("say \"Fine.\"")]); v.fail = [APIError(status: 400, msg: "thinking.adaptive.display: unexpected value")]; var said = ""
+            let d = brain(v, a); d.onDone = { _, x, _, _, _ in said = x }; d.final("what is there now"); await finish(d)
+            check(said == "Fine." && v.sent.count == 2 && (v.sent[1]["thinking"] as? [String: String])?["display"] == nil, "without titles when the API refuses them: \(said) \(v.sent.count)")
+        }
         // Text only
         do {
             let w = Wire([reply(nil, text: "It is Tuesday.", stop: "end_turn")])
@@ -432,7 +448,7 @@ import AppKit
     static func plans(_ file: String, model: String?, effort: String?, show: Bool) async -> Bool {
         guard let d = FileManager.default.contents(atPath: file), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let screens = o["screens"] as? [String: String], let cases = o["cases"] as? [[String: Any]] else { print("no file"); return false }
-        var c = Config(); if let model { c.model = model }; if let effort { c.effort = effort }
+        var c = Config(); if let model { c.model = model }; if let effort { c.effort = effort }; if CommandLine.arguments.contains("--no-titles") { c.titles = false }
         let b = makeBrain(c, headless: true)
         _ = b.auth.fetchToken().map { b.auth.token = $0; b.auth.tokenAt = Date() }
         b.warm(); try? await Task.sleep(nanoseconds: 600_000_000)
@@ -445,7 +461,7 @@ import AppKit
             let turn = Turn(words: words, user: await b.compose(words, s), snap: s)
             b.start(turn)
             var lines: [String] = [], text = "", res: Turn.Result?, end = 0.0
-            for await e in turn.events { switch e { case .line(_, let l): lines.append(l); case .text(let t): text += t; case .end(let r): res = r; end = Date().timeIntervalSince(turn.t0) } }
+            for await e in turn.events { switch e { case .line(_, let l): lines.append(l); case .text(let t): text += t; case .title(let t, let at): print(String(format: "  title %.2f s: %@", at.timeIntervalSince(turn.t0), t)); case .end(let r): res = r; end = Date().timeIntervalSince(turn.t0) } }
             let plan = lines.joined(separator: "\n") + (text.isEmpty ? "" : "\nTEXT " + text)
             var why = ""
             for m in k["must"] as? [String] ?? [] where plan.range(of: m, options: [.regularExpression, .caseInsensitive]) == nil { why += " missing /\(m)/" }

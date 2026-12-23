@@ -10,6 +10,8 @@ struct Config {
     var glideMs = 24.0              // visible cursor glide before a click
     var maxShotWidth = 1728.0       // picture width sent to Claude (points)
     var keepSessionSeconds = 300.0  // a new request within this time continues the same conversation
+    var keepSessionTokens = 40_000  // a new request starts a new conversation when the old one is longer: long ones answer later
+    var titles = true               // show what Claude is thinking about, in a few words
     var early = true                // start on the request before the talk key is up
     var instant = true              // simple commands run without the model
     var startAfterPauseMs = 280.0   // the words stand still this long: start the request
@@ -34,7 +36,7 @@ struct Config {
         s("model", \.model); s("effort", \.effort); s("locale", \.locale); s("about", \.about)
         n("countdownSeconds", \.countdownSeconds); n("glideMs", \.glideMs); n("maxShotWidth", \.maxShotWidth)
         n("keepSessionSeconds", \.keepSessionSeconds); n("startAfterPauseMs", \.startAfterPauseMs); n("tapSilenceMs", \.tapSilenceMs)
-        b("dryRun", \.dryRun); b("early", \.early); b("instant", \.instant); b("fallbacks", \.fallbacks); b("speak", \.speak)
+        b("dryRun", \.dryRun); b("early", \.early); b("instant", \.instant); b("fallbacks", \.fallbacks); b("speak", \.speak); b("titles", \.titles)
         if let v = d["talkKey"] as? String, TalkKey(v) != nil { c.talkKey = v }
         if let v = d["talkArmMs"] as? Double { c.talkArmMs = max(0, min(v, 600)) }
         if let v = d["words"] as? [String] { c.words = v }

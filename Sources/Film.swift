@@ -102,6 +102,15 @@ import QuartzCore
             if want("ready") {
                 hud.show("✈︎ Tayyar is ready", "Hold right ⇧ and talk"); await wait(0.6); shot("ready"); await wait(1); hud.hide(); await wait(0.5)
             }
+            if want("titles") {
+                let t = "Solve this puzzle for me"
+                await speak(t); hud.show("◆ Thinking", t); magic.working(true); await wait(0.9); shot("title-0")
+                hud.think("Reading the grid", t); await wait(0.08); shot("title-1"); await wait(0.5); shot("title-2")
+                hud.think("Working out the empty cells in the lower…", t); hud.think("Checking the middle row", t); await wait(0.9); shot("title-3"); await wait(0.6)
+                hud.act(Step(glyph: "cursorarrow.rays", verb: "Click", object: "Row 1"), heard: t); await wait(0.5); shot("title-4"); await wait(0.5)
+                hud.think(nil, t); await wait(0.4); shot("title-5"); await wait(0.5)
+                magic.working(false); hud.show("✓ The puzzle is solved.", t); hud.think("Reading the grid", t); await wait(0.5); shot("title-6"); await wait(0.6); hud.hide(); await wait(0.4)
+            }
             if want("form") {
                 let t = "Fill in my name and the city Amman then save it"
                 await speak(t, at: 8, name: "listen-en")

@@ -713,6 +713,24 @@ struct ToolFail: Error {
         Log.write(String(format: "settled in %.2fs", Date().timeIntervalSince(t0)))
     }
 
+    /// Waits until the screen stands still: 0.6 s after the last change, or after 1.2 s when nothing changes at all. Gives the time it took.
+    func still(cap: Double) async -> Double {
+        let t0 = Date()
+        guard let f = try? await currentFilter() else { try? await Task.sleep(nanoseconds: UInt64(cap * 1e9)); return cap }
+        let c = SCStreamConfiguration(); c.width = 256; c.height = 160; c.showsCursor = false
+        var prev: [UInt8]?, moved: Date?
+        while Date().timeIntervalSince(t0) < cap, !stopped {
+            if let img = try? await SCScreenshotManager.captureImage(contentFilter: f, configuration: c) {
+                let t = Executor.thumb(img), now = Date()
+                if let p = prev, !Executor.same(p, t) { moved = now }
+                prev = t
+                if let m = moved { if now.timeIntervalSince(m) >= 0.6 { break } } else if now.timeIntervalSince(t0) >= 1.2 { break }
+            }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+        }
+        return Date().timeIntervalSince(t0)
+    }
+
     /// A 64x40 grey thumbnail, to compare two frames.
     static func thumb(_ img: CGImage) -> [UInt8] {
         let w = 64, h = 40

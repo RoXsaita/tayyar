@@ -86,6 +86,31 @@ struct Step {
         present(.working, s.object.isEmpty ? s.verb : "\(s.verb) \(s.object)", s.detail.isEmpty ? heard : s.detail, step: s)
     }
 
+    /// What Claude is thinking about, in a few words, or nil for "Thinking". The newest wins, and each stays for a moment.
+    /// The words are never written to the log.
+    func think(_ t: String?, _ heard: String) {
+        guard !headless, visible, state == .working || state == .done else { return }
+        nextThought?.cancel(); nextThought = nil
+        let left = step == nil && lastMain != "Thinking" ? thoughtAt.addingTimeInterval(0.7).timeIntervalSinceNow : 0
+        guard left <= 0 else {
+            guard t != nil else { return }                       // a real title stays until something new comes
+            let w = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.think(t, heard) } }
+            nextThought = w; DispatchQueue.main.asyncAfter(deadline: .now() + left, execute: w)
+            return
+        }
+        let text = t ?? "Thinking"
+        guard step != nil || text != lastMain, state == .working else { return }
+        if let old = step { park(old); step = nil }
+        thoughtAt = Date()
+        let gone = Brand.calm ? nil : main.copy()
+        present(.working, text, heard)
+        guard let gone else { return }
+        clip.addSublayer(gone)
+        gone.ease("transform.translation.y", to: -6, 0.16, .easeIn); gone.fadeAway(0.16)
+        main.layer.ease("transform.translation.y", to: 0, from: 6, 0.2); main.layer.ease("opacity", to: Float(1), from: Float(0), 0.2)
+    }
+    private var thoughtAt = Date.distantPast, nextThought: DispatchWorkItem?
+
     /// The words so far, live.
     func listen(_ words: String) {
         guard !headless else { return }
@@ -129,6 +154,7 @@ struct Step {
     private var lastMain = "", lastSub = "", wasEmpty = false
 
     private func present(_ s: State, _ text: String, _ under: String, hideAfter: Double? = nil, step st: Step? = nil) {
+        nextThought?.cancel(); nextThought = nil              // everything else wins over a title that waits
         guard let stage else { return }
         let old = state, first = !visible
         let changed = s != old || first
