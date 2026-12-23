@@ -10,6 +10,7 @@ final class Listener {
     /// Bound to one microphone. A headset that comes or goes changes the microphone, and then a new engine is made.
     private var engine = AVAudioEngine()
     private var testFormat: AVAudioFormat?      // only --mictest: a wrong format, which raises the exception of a changed headset
+    private var micWanted = false               // true only from the key press until the key is up: nothing else may open the microphone
     private var stale = false, watch: NSObjectProtocol?
     var onLevel: ((Float) -> Void)?
     var onText: ((String, Bool) -> Void)?       // (text, isFinal), always on the main thread
@@ -64,7 +65,8 @@ final class Listener {
         let me = round
         let (seq, cont) = AsyncStream<AnalyzerInput>.makeStream()
         s.input = cont
-        do { try openMic(cont, fmt) } catch { live = nil; finished = true; cont.finish(); prepare(); throw error }
+        micWanted = true
+        do { try openMic(cont, fmt) } catch { stopMic(); live = nil; finished = true; cont.finish(); prepare(); throw error }
         read(s, me)
         let hints = Array(words.prefix(150))
         Task {
@@ -128,7 +130,7 @@ final class Listener {
             MainActor.assumeIsolated {
                 guard let self, self.engine === mine else { return }
                 self.stale = true
-                guard let s = self.live, !self.finished, let cont = s.input, let fmt = s.format, !mine.isRunning else { return }
+                guard self.micWanted, let s = self.live, !self.finished, let cont = s.input, let fmt = s.format, !mine.isRunning else { return }
                 Log.write("microphone changed while listening")
                 do { try self.openMic(cont, fmt) } catch { Log.write("microphone: no new one"); self.stop() }
             }
@@ -158,6 +160,7 @@ final class Listener {
     private func end() {
         guard !finished else { return }
         finished = true
+        stopMic()
         onText?(lastText, true)
         live = nil
         prepare()
@@ -180,14 +183,16 @@ final class Listener {
     }
 
     private func stopMic() {
+        micWanted = false
         if let raised = TYCatch({ if self.engine.isRunning { self.engine.stop() }; self.engine.inputNode.removeTap(onBus: 0) }) { Log.write("microphone: \(raised)"); stale = true }
     }
 
     @MainActor func cancel() {
         round += 1
         finished = true
+        if micWanted || engine.isRunning { stopMic() }
         if let s = live {
-            stopMic(); live = nil
+            live = nil
             s.input?.finish()
             Task { await s.analyzer.cancelAndFinishNow() }
             prepare()
@@ -244,6 +249,11 @@ final class Listener {
             await set(dev); await use("back again")
             await use("change while listening") { await set(other) }
             await set(dev); await use("last use")
+            l.prepare(); for _ in 0..<60 where l.ready == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
+            try? l.start(); try? await Task.sleep(nanoseconds: 300_000_000); l.stop(); try? await Task.sleep(nanoseconds: 110_000_000)
+            await set(other); try? await Task.sleep(nanoseconds: 900_000_000)
+            print("change just after the key is up: microphone \(l.engine.isRunning ? "STILL ON" : "off")")
+            await set(dev)
         }
         var now = AudioDeviceID(0); n = 4; a = prop(kAudioHardwarePropertyDefaultInputDevice); AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n, &now)
         print("microphone before \(dev), now \(now)")
