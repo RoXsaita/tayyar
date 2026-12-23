@@ -236,6 +236,54 @@ import QuartzCore
         }
     }
 
+    // MARK: held keys
+
+    private var heldCaps: [String: CALayer] = [:], heldOrder: [String] = []
+    /// Keys that stay down: dark, pressed-in caps with white signs and a white line under them, for as long as they are down.
+    /// With a time, the line gets shorter until the key comes up. A cap that comes up turns light and goes away.
+    func held(_ now: [(String, Date?)]) {
+        for n in heldOrder where !now.contains(where: { $0.0 == n }) {
+            guard let k = heldCaps.removeValue(forKey: n) else { continue }
+            if let cap = k.sublayers?.last { still { cap.backgroundColor = Brand.card; cap.position.y -= 5; cap.sublayers?.last?.isHidden = true
+                if let t = cap.sublayers?.first as? CATextLayer { t.string = NSAttributedString(string: n, attributes: [.font: Brand.font(24, bold: true), .foregroundColor: NSColor(cgColor: Brand.ink)!]) } } }
+            k.fadeAway(0.18, delay: 0.05)
+        }
+        heldOrder = now.map(\.0)
+        guard !now.isEmpty else { return }
+        clearChips()
+        let ws = heldOrder.map { max(58, ($0 as NSString).size(withAttributes: [.font: Brand.font(24, bold: true)]).width + 30) }
+        let total = ws.reduce(0, +) + CGFloat(ws.count - 1) * 10
+        // Low in the left corner: the middle of the screen belongs to the game.
+        let y = stage.usable.maxY - 62
+        var x = stage.usable.minX + 34
+        _ = total
+        for (i, (n, until)) in now.enumerated() {
+            let w = ws[i], at = CGPoint(x: x + w / 2, y: y); x += w + 10
+            let k: CALayer, isNew = heldCaps[n] == nil
+            if let old = heldCaps[n] { k = old; if k.position != at { k.spring("position", to: NSValue(point: at), damping: 26) } }
+            else {
+                k = CALayer(); k.bounds = CGRect(x: 0, y: 0, width: w, height: 64); k.position = at
+                let foot = CALayer(); foot.frame = CGRect(x: 0, y: 6, width: w, height: 58); foot.cornerRadius = 12; foot.backgroundColor = Brand.ink; foot.borderWidth = 1.5; foot.borderColor = Brand.white
+                foot.shadowColor = Brand.rgb(0); foot.shadowOpacity = 0.35; foot.shadowRadius = 9; foot.shadowOffset = CGSize(width: 0, height: 4)
+                let cap = CALayer(); cap.frame = CGRect(x: 0, y: 5, width: w, height: 57); cap.cornerRadius = 12; cap.backgroundColor = Brand.ink; cap.borderWidth = 1.5; cap.borderColor = Brand.white
+                let t = CATextLayer(); t.contentsScale = Brand.scale; t.alignmentMode = .center; t.frame = CGRect(x: 0, y: 9, width: w, height: 34)
+                t.string = NSAttributedString(string: n, attributes: [.font: Brand.font(24, bold: true), .foregroundColor: NSColor.white])
+                let bar = CALayer(); bar.anchorPoint = CGPoint(x: 0, y: 0.5); bar.bounds = CGRect(x: 0, y: 0, width: w - 24, height: 4); bar.position = CGPoint(x: 12, y: 48); bar.cornerRadius = 2; bar.backgroundColor = Brand.white
+                cap.addSublayer(t); cap.addSublayer(bar); k.addSublayer(foot); k.addSublayer(cap)
+                still { root.insertSublayer(k, below: plane) }
+                heldCaps[n] = k
+            }
+            if isNew { k.spring("transform.scale", to: 1.0, from: 0.7, damping: 20, stiffness: 460); k.ease("opacity", to: Float(1), from: Float(0), 0.06) }
+            if let bar = k.sublayers?.last?.sublayers?.last {
+                bar.removeAnimation(forKey: "drain")
+                if let until, until.timeIntervalSinceNow > 0.05 {
+                    let a = CABasicAnimation(keyPath: "bounds.size.width"); a.fromValue = bar.bounds.width; a.toValue = 0; a.duration = until.timeIntervalSinceNow; a.fillMode = .forwards; a.isRemovedOnCompletion = false
+                    bar.add(a, forKey: "drain")
+                }
+            }
+        }
+    }
+
     // MARK: scroll
 
     func scroll(_ dir: String, in area: CGRect) {

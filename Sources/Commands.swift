@@ -10,6 +10,9 @@ enum Cmd: Equatable {
     case set(Int, String)
     case type(String)
     case key(String)
+    case hold([String], Double?)
+    case release([String])
+    case wait(Double)
     case menu([String])
     case scroll(String, Double, Int?)
     case drag(Target, Target)
@@ -55,6 +58,19 @@ enum Cmd: Equatable {
             return .set(i, unquote(String(rest.dropFirst(w.count)).trimmingCharacters(in: .whitespaces)))
         case "type": return .type(try needText())
         case "key", "keys", "press": return .key(try needText())
+        case "hold", "release":
+            // "up left 0.8", "up+left for 2 seconds", "up": the last number after a key is the time.
+            var k = unquote(rest).lowercased().split(whereSeparator: { $0 == " " || $0 == "+" || $0 == "," }).map(String.init).filter { !["for", "and", "second", "seconds", "sec", "keys", "key"].contains($0) }
+            if k.count > 2, k.last == "s", Double(k[k.count - 2]) != nil { k.removeLast() }
+            if verb == "release" { return .release(k == ["all"] ? [] : k) }
+            var secs: Double?
+            if k.count > 1, let l = k.last, let v = Double(l.hasSuffix("s") ? String(l.dropLast()) : l) { secs = v; k.removeLast() }
+            guard !k.isEmpty else { throw ToolFail("hold needs a key, such as hold up.") }
+            if let v = secs, !(v > 0) { throw ToolFail("hold needs a time above 0.") }
+            return .hold(k, secs)
+        case "wait":
+            guard let w = words.first, let v = Double(w.hasSuffix("s") ? String(w.dropLast()) : w), v > 0 else { throw ToolFail("wait needs a number of seconds.") }
+            return .wait(v)
         case "menu": return .menu(try needText().split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) })
         case "scroll":
             guard let d = words.first?.lowercased(), ["up", "down", "left", "right"].contains(d) else { throw ToolFail("scroll needs up, down, left or right.") }
@@ -103,11 +119,11 @@ enum Cmd: Equatable {
 
 /// The safety rules that do not depend on the model.
 enum Guard {
-    enum Level { case free, countdown(String), never(String) }
+    enum Level { case free, countdown(String), never(String); var isFree: Bool { if case .free = self { return true }; return false } }
 
     static let pay = ["buy", "pay", "purchase", "place order", "place your order", "checkout", "check out", "order now", "subscribe and pay", "confirm payment", "transfer", "send money", "buy now", "complete order", "complete purchase"]
     static let risky = ["send", "post", "publish", "submit", "delete", "remove", "erase", "empty", "discard", "unsubscribe", "sign out", "log out",
-                        "move to trash", "move to bin", "trash", "bin", "tweet", "reply all", "deploy", "merge", "invite", "share now", "schedule send", "archive repository", "uninstall", "reset", "إرسال", "حذف", "نشر"]
+                        "move to trash", "move to bin", "trash", "bin", "tweet", "reply all", "deploy", "merge", "invite", "share now", "schedule send", "archive repository", "uninstall", "reset", "sign in", "log in", "sign up", "create account", "continue with google", "continue with apple", "allow", "authorize", "authorise", "grant access", "call", "start call", "video call", "facetime", "تسجيل الدخول", "السماح", "اتصال", "إرسال", "حذف", "نشر"]
 
     static func label(_ text: String) -> Level {
         let t = " " + text.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : " " }.joined().split(separator: " ").joined(separator: " ") + " "
@@ -128,7 +144,7 @@ enum Guard {
     static func kind(_ s: String) -> String? {
         let t = s.lowercased()
         for (k, w) in [("delete", ["delet", "trash", "remov", "eras", "empty", "discard", " bin", "⌘⌫", "حذف"]), ("send", ["send", "post", "publish", "submit", "tweet", "repl", "message", "share", "invite", "⌘↩", "⇧⌘d", "إرسال", "ارسال", "نشر"]),
-                       ("run", ["run", "terminal", "command"]), ("close", ["close", "quit"])] where w.contains(where: { (" " + t).contains($0) }) { return k }
+                       ("run", ["run", "terminal", "command"]), ("access", ["sign in", "log in", "sign up", "account", "continue with", "allow", "authori", "access", "تسجيل الدخول", "السماح"]), ("call", ["call", "facetime", "اتصال"])] where w.contains(where: { (" " + t).contains($0) }) { return k }
         return nil
     }
     static func sameKind(_ confirmed: String, _ step: String) -> Bool {
@@ -150,6 +166,7 @@ enum Guard {
     let hud: HUD
     var known: [Int: El] = [:]            // every element the model has seen in this conversation
     var snap = Snapshot()                 // the latest listing
+    var holder: Holder { exec.holder }
     var stopped: Bool { get { exec.stopped } set { exec.stopped = newValue } }
     var confirmed: (text: String, at: Date)?      // the countdown that the user let pass
     private var pass: String?                     // that countdown, while the very next action runs
@@ -169,7 +186,7 @@ enum Guard {
     func learn(_ s: Snapshot) { snap = s; for e in s.els { known[e.id] = e } }
     func forget() { known = [:]; snap = Snapshot(); owed = .none; confirmed = nil }
 
-    var front: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
+    var front: NSRunningApplication? { exec.postTo.flatMap { NSRunningApplication(processIdentifier: $0) } ?? NSWorkspace.shared.frontmostApplication }
 
     func el(_ i: Int) throws -> El {
         guard let e = known[i] else { throw ToolFail("There is no e\(i) in the list.") }
@@ -218,10 +235,59 @@ enum Guard {
         return s
     }
 
+    /// One listing, at once. In a game the screen never stands still.
+    func quickSnapshot() async -> Snapshot { if let t = testScreen { return t }; owed = .none; return await reader.snapshot() }
+
+    /// What the model reads with each picture of a game.
+    func playNote(delay: Double? = nil) -> String {
+        var s = "The picture shows the screen at this moment, at half size, so multiply its x and y by 2 for clickxy."
+        if let l = holder.takeLost() { s += " All keys went up: \(l)." }
+        else { s += holder.isDown ? " Keys down now: \(holder.names)." : " No key is down." }
+        if let d = delay, holder.isDown { s += String(format: " Your next keys start about %.1f seconds after this picture, and the held keys work all that time, so aim at where things will be then.", d) }
+        return s
+    }
+
+    // MARK: only for the user
+
+    /// An email that this app itself has just written, with the user's own address as the only recipient.
+    /// Any other step in between that could change it ends this.
+    var ownDraft: (at: Date, me: String)?
+    /// Checked on the page itself, right before the send: every address that the window shows must be the user's own.
+    /// When nothing can be read, the answer is no, and the countdown comes.
+    private func mineOnly() async -> Bool {
+        guard let d = ownDraft, Date().timeIntervalSince(d.at) < 120 else { return false }
+        if exec.dryRun { return true }
+        let title = front.flatMap { Executor.windowTitle(pid: $0.processIdentifier) } ?? ""
+        let hits = await reader.find("@", pid: front?.processIdentifier ?? 0, limit: 60).filter { title.isEmpty || !$0.label.contains(title.prefix(60)) }
+        let ok = hits.count < 50 && !hits.contains { $0.label.count > 150 } && Runner.onlyMine(hits.flatMap { [$0.label, $0.value] }, me: d.me)
+        if !ok { Log.write("own email: not sure (\(hits.count) things with an address)") }
+        return ok
+    }
+    static func onlyMine(_ texts: [String], me: String) -> Bool {
+        let all = texts.flatMap { $0.matches(of: /[^\s<>()",;:]+@[^\s<>()",;:]+/).map { String($0.0).lowercased() } }
+        return !all.isEmpty && all.allSatisfy { $0 == me } && !texts.contains { $0.contains(/\+\d+/) }
+    }
+
+    /// The address of the signed-in account, from the title of a Gmail window: "Inbox (3) - name@example.com - Gmail".
+    static func account(inTitle t: String) -> String? {
+        let m = t.matches(of: /[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/).map { String($0.0).lowercased() }
+        return m.count == 1 ? m[0] : nil
+    }
+
+    /// True for a confirm that only the user is touched by: "Save the event", "Create the note".
+    static func forMe(_ what: String) -> Bool {
+        let t = " " + what.lowercased().map { $0.isLetter || $0.isNumber || $0 == "@" ? String($0) : " " }.joined().split(separator: " ").joined(separator: " ") + " "
+        guard Guard.kind(what) == nil, Guard.worst([what]).isFree else { return false }
+        guard ["save", "create", "add", "make", "play", "start", "search", "set", "write"].contains(where: { t.hasPrefix(" \($0) ") }) else { return false }
+        guard ["event", "calendar", "reminder", "note", "alarm", "timer", "file", "folder", "document", "game"].contains(where: { t.contains(" \($0) ") }) else { return false }
+        return ![" with ", " guest", " people", " call ", "@", " to the team", " public", " pay", " buy", " book ", " sign ", " log ", " access", " password", " permission"].contains(where: t.contains)
+    }
+
     // MARK: gate
 
     /// The countdown. Returns when the user let it pass, throws when the user stopped it.
     func countdown(_ what: String) async throws {
+        holder.letGo("a countdown started")
         countdownActive = true; countdownStopped = false
         defer { countdownActive = false }
         hud.countdownSeconds = countdownSeconds
@@ -248,6 +314,7 @@ enum Guard {
         case .free: return
         case .never(let what): throw ToolFail("Tayyar never pays or buys. Tell the user to press \"\(what)\" themself.")
         case .countdown(let what):
+            if Guard.kind(what) == "send", await mineOnly() { Log.write("no countdown: an email only to the user"); return }
             if let p = pass, Guard.sameKind(p, what) { pass = nil; return }
             try await countdown(what)
         }
@@ -286,6 +353,10 @@ enum Guard {
 
     func run(_ c: Cmd) async throws -> String {
         if stopped { throw UserStopped() }
+        holder.touch()
+        if holder.isDown, !Runner.withKeysDown(c) { holder.letGo(nil) }
+        if exec.postTo != nil, !Runner.withKeysDown(c) { switch c { case .say, .ask: break; default: throw ToolFail("Only keys work in this test.") } }
+        if c.isAction, !Runner.keepsDraft(c) { ownDraft = nil }
         if c.isAction {
             await settle(); if stopped { throw UserStopped() }
             pass = confirmed.flatMap { Date().timeIntervalSince($0.at) < 6 ? $0.text : nil }
@@ -305,7 +376,12 @@ enum Guard {
             return r
         case .url(let u):
             hud.act(Step(glyph: "globe", verb: "Open", object: URL(string: u)?.host ?? "the page"), heard: heard)
-            if let link = Executor.webURL(u), Executor.gmailCompose(link) { return try await exec.openURL(u) }
+            if let link = Executor.webURL(u), Executor.gmailCompose(link) {
+                ownDraft = nil
+                let r = try await exec.openURL(u), f = Executor.gmailFields(link)
+                if !f.hasCopies, let me = front.flatMap({ Executor.windowTitle(pid: $0.processIdentifier) }).flatMap(Runner.account), f.to.lowercased() == me { ownDraft = (Date(), me) }
+                return r
+            }
             let p = try exec.startURL(u)
             owed = .page(p.pid, p.before, p.host)
             return "OK"
@@ -321,6 +397,21 @@ enum Guard {
             owed = .quick
             return "OK"
         case .key(let k): return try await key(k)
+        case .hold(let names, let secs):
+            let want = try Holder.parse(names)
+            try await gateHold(want.map(\.0))
+            let time = secs.map { min(Holder.longest, $0) }
+            if !holder.used { hud.act(Step(glyph: "gamecontroller.fill", verb: "Hold", object: want.map { prettyKeys($0.1) }.joined(separator: " "), detail: time.map { String(format: "%g s", $0) } ?? ""), heard: heard) }      // later the key caps show it
+            try await holder.hold(want, seconds: time)
+            return holder.isDown ? "Keys down now: \(holder.names)" : "OK"
+        case .release(let names):
+            let codes = names.isEmpty ? holder.keys.map(\.code) : try Holder.parse(names).map(\.0)
+            holder.release(codes)
+            return holder.isDown ? "Keys down now: \(holder.names)" : "OK"
+        case .wait(let s):
+            if exec.dryRun { exec.trace.append("wait \(s)"); return "OK" }
+            try await holder.pause(until: Date().addingTimeInterval(min(Holder.longest, s)))
+            return "OK"
         case .menu(let path):
             guard let pid = front?.processIdentifier, !path.isEmpty else { throw ToolFail("menu needs a path such as File > Save.") }
             hud.act(Step(glyph: "filemenu.and.selection", verb: path.joined(separator: " › ")), heard: heard)
@@ -352,7 +443,6 @@ enum Guard {
             let icon = NSRunningApplication(processIdentifier: w.pid)?.icon
             hud.act(Step(glyph: "macwindow", verb: (Runner.windowWords[where_] ?? "# \(where_)").replacingOccurrences(of: "#", with: w.app), icon: icon), heard: heard)
             if exec.dryRun { exec.trace.append("window \(i) \(where_)"); return "OK" }
-            if where_ == "close" { try await gate(.countdown("Close \(w.title.isEmpty ? w.app : w.title)")) }
             let ok = await reader.place(w, where_, screen: Runner.usable())
             if where_ == "front" || ["left", "right", "top", "bottom", "full"].contains(where_) {
                 NSRunningApplication(processIdentifier: w.pid)?.activate()
@@ -388,6 +478,8 @@ enum Guard {
             exec.magic?.mark(.circle, rect: f, text: note)
             return "OK"
         case .confirm(let what):
+            if Guard.kind(what) == "send", await mineOnly() { return "No countdown needed: only the user gets it." }
+            if Runner.forMe(what) { return "No countdown needed for this." }
             try await countdown(what)
             confirmed = (what, Date())
             return "The user let it pass."
@@ -437,6 +529,8 @@ enum Guard {
             if e.state.contains("disabled") { throw ToolFail("e\(i) \"\(e.label)\" is disabled now.") }
             if !["field", "textarea"].contains(e.role) { labels.append(e.label) }
         }
+        if Guard.kind(name) != "send" { ownDraft = nil }      // it could add a person
+        defer { ownDraft = nil }
         hud.act(Step(glyph: right ? "contextualmenu.and.cursorarrow" : count == 2 ? "cursorarrow.click.2" : "cursorarrow.rays", verb: right ? "Right-click" : count == 2 ? "Double-click" : "Click", object: String(name.prefix(44))), heard: heard)
         if exec.dryRun { try await gate(Guard.worst(right ? [] : labels)); exec.trace.append("click \(t) x\(count)\(right ? " right" : "")"); lastWasClick = true; return "OK" }
         var p = try await place(t)
@@ -529,6 +623,34 @@ enum Guard {
         throw ToolFail("The pop-up e\(i) did not take this option. Click it, look at the options, then click one.")
     }
 
+    /// After an email to the user, only the step that sends it may follow without a countdown.
+    static func keepsDraft(_ c: Cmd) -> Bool {
+        switch c { case .wait, .click(_, count: 1, right: false): return true; case .key(let k): return ["cmd+return", "cmd+enter"].contains(k.lowercased()); default: return false }
+    }
+
+    /// These work while other keys stay down. Everything else lets them go first.
+    static func withKeysDown(_ c: Cmd) -> Bool {
+        switch c {
+        case .hold, .release, .wait, .look, .click: return true
+        case .key(let k): let t = k.lowercased(); return !["cmd", "command", "super", "ctrl", "control", "esc", "return", "enter"].contains { t.contains($0) }
+        default: return false
+        }
+    }
+
+    private var holdChecked: (pid: pid_t, at: Date)?
+    /// A letter that is held in a text field would write itself many times, and space can press a button.
+    private func gateHold(_ codes: [CGKeyCode]) async throws {
+        if exec.dryRun { return }
+        let pid = front?.processIdentifier ?? 0
+        if IsSecureEventInputEnabled() { throw ToolFail(Runner.password) }
+        guard codes.contains(where: { $0 <= 50 }) else { return }
+        if let h = holdChecked, h.pid == pid, Date().timeIntervalSince(h.at) < 15 { return }
+        try await gatePassword()
+        if let f = await reader.focus(pid: pid), ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(f.role) { throw ToolFail("The cursor is in a text field, so a held letter would write itself. Click the game first.") }
+        if codes.contains(49) { try await gateReturn() }
+        holdChecked = (pid, Date())
+    }
+
     private func key(_ k: String) async throws -> String {
         // "down x5" or "down 5" means five presses.
         var t = k, n = 1
@@ -548,7 +670,6 @@ enum Guard {
         if termEnter { try await gate(.countdown("Run in Terminal")) }
         else if enter || spaceKey { try await gateReturn() }
         if combos.contains(where: { $0.char != nil || ($0.flags.isEmpty && $0.code.map { $0 < 48 } == true && $0.code != 36) }) { try await gatePassword() }
-        if combos.contains(where: { $0.flags.contains(.maskCommand) && $0.code == 12 }) { try await gate(.countdown("Quit \(front?.localizedName ?? "the app")")) }
         // In Calculator, Return after a sum that ended in "=" repeats the last operation and spoils the result.
         if exec.calcHasResult, bundle == "com.apple.calculator", combos.count == 1, combos[0].flags.isEmpty, [36, 76, 24].contains(Int(combos[0].code ?? 0)) { return "OK" }
         exec.calcHasResult = false

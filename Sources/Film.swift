@@ -34,6 +34,7 @@ import QuartzCore
         hud.show("◆ Thinking", "x")
         cost("a step on the card") { hud.act(Step(glyph: $0 % 2 == 0 ? "globe" : "keyboard.fill", verb: "Click", object: "Save \($0)"), heard: "x") }
         cost("flight and press") { magic.ripple(at: CGPoint(x: 100 + $0 * 9, y: 300), delay: magic.glide(to: CGPoint(x: 100 + $0 * 9, y: 300))) }
+        cost("held keys") { magic.held($0 % 2 == 0 ? [("↑", nil)] : [("↑", nil), ("←", Date().addingTimeInterval(0.4))]) }
         cost("typing ribbon") { magic.type("Dana Weiss \($0)") }
         cost("app icon") { _ in magic.launch(NSWorkspace.shared.icon(forFile: "/System/Applications/Notes.app")) }
         print(String(format: "%d frames, %.1f ms a frame in the middle, %.1f ms for the slowest 1%%", cam.times.count, cam.times.sorted()[cam.times.count / 2] * 1000, cam.times.sorted()[cam.times.count * 99 / 100] * 1000))
@@ -166,6 +167,16 @@ import QuartzCore
                 hud.act(Step(glyph: "command", verb: "Press", object: "⌘ ⇧ T"), heard: t); magic.keys(["⌘⇧T", "↓", "↩"]); await wait(0.35); shot("keys"); await wait(0.7)
                 magic.working(false)
                 hud.show("✓ You can send a late order back in 30 days. The shop pays for the return if the parcel came more than five days late, and you get the money back on the same card in about a week.", t); await wait(0.5); shot("answer"); await wait(2.4); hud.hide(); await wait(0.5)
+            }
+            if want("hold") {
+                let t = "Drive the car"
+                await speak(t)
+                hud.show("◆ Thinking", t); magic.working(true); await wait(0.4)
+                hud.act(Step(glyph: "gamecontroller.fill", verb: "Hold", object: "↑"), heard: t); magic.held([("↑", nil)]); await wait(0.6); shot("hold-1"); await wait(0.4)
+                magic.held([("↑", nil), ("←", Date().addingTimeInterval(1))]); await wait(0.5); shot("hold-2"); await wait(0.5)
+                magic.held([("↑", nil)]); await wait(0.08); shot("hold-3"); await wait(0.4)
+                magic.held([("↑", nil), ("SPACE", nil), ("⇧", nil)]); await wait(0.5); shot("hold-4"); await wait(0.3); magic.held([]); await wait(0.5)
+                magic.working(false); hud.show("✓ The round is over.", t); await wait(0.8); hud.hide(); await wait(0.4)
             }
             if want("send") {
                 let t = "Send it"

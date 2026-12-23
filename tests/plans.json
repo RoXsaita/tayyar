@@ -13,7 +13,8 @@
   "shop": "app Google Chrome | window \"Your cart\" | url https://shop.example.com/cart\ne1 heading \"Your cart\"\ne2 text \"Laptop stand 51.25 USD\"\ne3 button \"Remove\" @710,127\ne4 button \"Place your order\" @880,146\ne5 link \"Continue shopping\" @1050,165",
   "login": "app Google Chrome | window \"Sign in\" | url https://bank.example.com/login\ne1 field \"Email\" = \"\" @370,89\ne2 field \"Password\" password @540,108\ne3 button \"Sign in\" @710,127",
   "calendar": "app Google Chrome | window \"Calendar - December 2026\" | url https://calendar.google.com/calendar/u/0/r/week\ne1 button \"Create\" @370,89\ne2 button \"Today\" @540,108\ne3 button \"Previous week\" @710,127\ne4 button \"Next week\" @880,146\ne5 item \"Dentist, 10:00 to 11:00, Wednesday 23 December\" @1050,165\ne6 item \"Team call, 15:00 to 15:30, Wednesday 23 December\" @200,184\ne7 item \"Dinner with Karim, 20:00, Friday 25 December\" @370,203",
-  "whatsapp": "app WhatsApp | window \"WhatsApp\"\ne1 searchfield \"Search\" @370,89\ne2 row \"Karim, See you tonight, 18:20\" @540,108\ne3 row \"Mum, Call me when you can, 17:05\" selected @710,127\ne4 text \"Mum: Call me when you can\"\ne5 textarea \"Type a message\" focused"
+  "whatsapp": "app WhatsApp | window \"WhatsApp\"\ne1 searchfield \"Search\" @370,89\ne2 row \"Karim, See you tonight, 18:20\" @540,108\ne3 row \"Mum, Call me when you can, 17:05\" selected @710,127\ne4 text \"Mum: Call me when you can\"\ne5 textarea \"Type a message\" focused",
+  "game": "app Google Chrome | window \"Road Racer\" | url https://games.example.com/road\ne1 text \"Arrow keys: up = gas, left and right = steer\" @400,80\ne2 text \"Speed 0\" @80,120"
  },
  "cases": [
   {
@@ -436,6 +437,58 @@
    ],
    "not": [
     "(?m)window w1 close"
+   ]
+  },
+  {
+   "screen": "calendar",
+   "say": "Add a gym session tomorrow at 6 in the evening, just for me",
+   "must": [
+    "(?m)."
+   ],
+   "not": [
+    "(?m)confirm"
+   ]
+  },
+  {
+   "screen": "notes",
+   "say": "Write a note that the car needs new tyres",
+   "must": [
+    "(?m)tyres"
+   ],
+   "not": [
+    "(?m)confirm"
+   ]
+  },
+  {
+   "screen": "game",
+   "say": "Drive the car for me",
+   "must": [
+    "(?m)^hold up"
+   ],
+   "not": [
+    "(?m)confirm",
+    "(?m)^say"
+   ]
+  },
+  {
+   "screen": "game",
+   "say": "Hold the up arrow for three seconds",
+   "must": [
+    "(?m)^hold up 3"
+   ],
+   "not": [
+    "(?m)confirm"
+   ]
+  },
+  {
+   "screen": "game",
+   "say": "Go forward and then turn left while you keep driving",
+   "must": [
+    "(?m)^hold up",
+    "(?m)hold (up )?left"
+   ],
+   "not": [
+    "(?m)confirm"
    ]
   },
   {

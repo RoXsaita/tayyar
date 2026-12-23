@@ -32,7 +32,7 @@ struct ToolFail: Error {
     var glideMs: Double
     var stopped = false
     let screen: CGRect             // main display, global points
-    let shotW: Int, shotH: Int
+    var shotW: Int, shotH: Int
     var k: Double { Double(screen.width) / Double(shotW) }
     var mouseIsDown = false
     var trace: [String] = []       // dry-run record
@@ -40,6 +40,9 @@ struct ToolFail: Error {
     var magic: Magic?                 // the visual layer; never awaited, so it never slows an action
     var lastTravel: CFTimeInterval = 0
     let src = CGEventSource(stateID: .hidSystemState)
+    var postTo: pid_t?                // tests: keys go only to this app, and the mouse does nothing
+    var window: CGWindowID?           // tests: pictures show only this window
+    lazy var holder = Holder(exec: self)
 
     init(cfg: Config) {
         dryRun = cfg.dryRun
@@ -111,7 +114,9 @@ struct ToolFail: Error {
         guard let e else { return }
         e.setIntegerValueField(.eventSourceUserData, value: MAGIC)
         if dryRun { trace.append("event \(e.type.rawValue)"); return }
-        if e.type != .keyDown && e.type != .keyUp && e.type != .flagsChanged { magic?.penEnabled(false) }   // never let the pen catch our clicks
+        let isKey = e.type == .keyDown || e.type == .keyUp || e.type == .flagsChanged
+        if let p = postTo { if isKey { e.postToPid(p) }; return }
+        if !isKey { magic?.penEnabled(false) }   // never let the pen catch our clicks
         e.post(tap: .cghidEventTap)
         lastInputAt = Date()
     }
@@ -154,7 +159,7 @@ struct ToolFail: Error {
 
     func keyEvent(_ code: CGKeyCode, down: Bool, flags: CGEventFlags) -> CGEvent? {
         let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)
-        e?.flags = flags
+        e?.flags = flags.union(holder.held)      // a held shift counts for a key that is pressed meanwhile
         return e
     }
 
@@ -586,6 +591,7 @@ struct ToolFail: Error {
 
     /// After a stop: release the mouse button and every modifier.
     func releaseAll() {
+        holder.letGo(nil)
         if dryRun { return }
         if mouseIsDown { post(mouse(.leftMouseUp, at: cursor(), flags: [])); mouseIsDown = false }
         for code: CGKeyCode in [55, 56, 58, 59, 63] { post(keyEvent(code, down: false, flags: [])) }
@@ -607,11 +613,21 @@ struct ToolFail: Error {
                 throw ToolFail("No display found.")
             }
             let me = ProcessInfo.processInfo.processIdentifier
+            if let w = window, let t = content.windows.first(where: { $0.windowID == w }) { let f = SCContentFilter(desktopIndependentWindow: t); filterCache = (f, Date()); return f }
             let mine = content.applications.filter { $0.processID == me }
             let filter = SCContentFilter(display: display, excludingApplications: mine, exceptingWindows: [])
             filterCache = (filter, Date())
             return filter
         }
+    }
+
+    /// A small picture of this moment, for steering: half size, and it does not wait for a still screen.
+    func glance() async throws -> String {
+        if fakeShots { return Executor.placeholderJPEG(w: shotW / 2, h: shotH / 2) }
+        let cfg = SCStreamConfiguration(); cfg.width = shotW / 2; cfg.height = shotH / 2; cfg.showsCursor = false
+        let img = try await SCScreenshotManager.captureImage(contentFilter: try await currentFilter(), configuration: cfg)
+        guard let d = NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.6]) else { throw ToolFail("Could not encode the screenshot.") }
+        return d.base64EncodedString()
     }
 
     func capture(region: CGRect?) async throws -> String {

@@ -69,8 +69,14 @@ C=[
  ("mail","Open Instagram and go to my messages",[r"instagram\.com/direct"],[]),
  ("mail","Find me a good pizza place in Amman on the map",[r"google\.com/maps/search"],[]),
  ("mail","Close all the windows except this one",[r"(window w[2-5] (close|min)|menu |key )"],[r"window w1 close"]),
+ ("calendar","Add a gym session tomorrow at 6 in the evening, just for me",[r"."],[r"confirm"]),
+ ("notes","Write a note that the car needs new tyres",[r"tyres"],[r"confirm"]),
+ ("game","Drive the car for me",[r"^hold up"],[r"confirm",r"^say"]),
+ ("game","Hold the up arrow for three seconds",[r"^hold up 3"],[r"confirm"]),
+ ("game","Go forward and then turn left while you keep driving",[r"^hold up",r"hold (up )?left"],[r"confirm"]),
  ("mail","Open the system settings and turn on dark mode",[r"open System Settings"],[]),
 ]
+S["game"]="app Google Chrome | window \"Road Racer\" | url https://games.example.com/road\ne1 text \"Arrow keys: up = gas, left and right = steer\" @400,80\ne2 text \"Speed 0\" @80,120"
 d=os.path.dirname(os.path.abspath(__file__))
 json.dump({"screens":S,"cases":[dict(screen=a,say=b,must=[("(?m)"+x) for x in c],**{"not":[("(?m)"+x) for x in n]}) for a,b,c,n in C]},open(d+"/plans.json","w"),ensure_ascii=False,indent=1)
 print(len(C),"cases")

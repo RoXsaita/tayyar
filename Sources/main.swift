@@ -36,6 +36,7 @@ import SwiftUI
         let stage = Stage()
         hud = HUD(stage: stage); exec = Executor(cfg: cfg); magic = Magic(stage: stage, hud: hud); exec.magic = magic
         runner = Runner(exec: exec, reader: reader, hud: hud)
+        exec.holder.onChange = { [weak self] k in self?.magic.held(k.map { (prettyKeys($0.name), $0.until) }) }
         brain = Brain(cfg: cfg, runner: runner, reader: reader, hud: hud)
         model = Model(cfg)
         model.changed = { [weak self] c in self?.apply(c) }
@@ -79,7 +80,7 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 3.2 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.3 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
@@ -340,6 +341,7 @@ import SwiftUI
 }
 
 let args = CommandLine.arguments
+if args.count > 3, args[1] == "--keyguard" { KeyGuard.main(pid: pid_t(args[2]) ?? 0, only: args[3] == "only") }
 func option(_ n: String) -> String? { args.firstIndex(of: n).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
 if args.count > 1, args[1].hasPrefix("--") {
     Log.echo = true
@@ -353,9 +355,19 @@ if args.count > 1, args[1].hasPrefix("--") {
             if args.contains("--dry") { cfg.dryRun = true }
             if let m = option("--model") { cfg.model = m }
             if args.contains("--no-early") { cfg.early = false }
-            let b = makeBrain(cfg)
-            let magic = Magic(stage: b.hud.stage!, hud: b.hud); b.runner.exec.magic = magic
-            b.onRunning = { magic.working($0) }
+            // --into PID --win ID: keys and pictures go only to that test window, and nothing shows on the screen.
+            let into = option("--into").flatMap { pid_t($0) }
+            let b = makeBrain(cfg, headless: into != nil)
+            if let into, let w = option("--win").flatMap({ CGWindowID($0) }) {
+                b.runner.exec.fakeShots = false; b.runner.exec.postTo = into; b.runner.exec.window = w
+                if let s = option("--shot")?.split(separator: "x").compactMap({ Int($0) }), s.count == 2 { b.runner.exec.shotW = s[0]; b.runner.exec.shotH = s[1] }
+                var s = Snapshot(); s.app = option("--name") ?? "Game"; s.title = s.app; s.pid = into; s.raw = "app \(s.app) | window \"\(s.app)\"\n(a game: it draws a picture, so there is no list)"
+                b.runner.testScreen = s
+            } else {
+                let magic = Magic(stage: b.hud.stage!, hud: b.hud); b.runner.exec.magic = magic
+                b.onRunning = { magic.working($0) }
+                b.runner.holder.onChange = { magic.held($0.map { (prettyKeys($0.name), $0.until) }) }
+            }
             if let i = option("--max"), let n = Int(i) { b.maxRounds = n }
             let esc = EscWatch(); _ = esc.start()
             var last = Date.distantPast
@@ -379,6 +391,19 @@ if args.count > 1, args[1].hasPrefix("--") {
                 while b.running { try? await Task.sleep(nanoseconds: 30_000_000) }
             }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
+        case "--steps":
+            // Test without the model: Tayyar --steps "hold up; wait 0.5; hold left 0.3" --into PID --win ID [--pic OUT.jpg]. crash, hang and end are test words.
+            let b = makeBrain(Config.load(), headless: true), x = b.runner.exec
+            x.fakeShots = false; x.postTo = option("--into").flatMap { pid_t($0) }; x.window = option("--win").flatMap { CGWindowID($0) }
+            for l in args[2].components(separatedBy: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+                if l == "crash" { kill(getpid(), SIGKILL) }
+                if l == "hang" { Thread.sleep(forTimeInterval: 5); continue }
+                if l == "end" { b.runner.holder.letGo(nil); continue }
+                do { let t = Date(), r = try await b.runner.run(try Cmd.parse(l)); print("\(l): \(r) (\(Int(Date().timeIntervalSince(t) * 1000)) ms)") } catch { print("\(l): \((error as? ToolFail)?.msg ?? "\(error)")") }
+            }
+            if let o = option("--pic") { let t = Date(); let j = try? await x.glance(); print("picture \(Int(Date().timeIntervalSince(t) * 1000)) ms"); try? Data(base64Encoded: j ?? "")?.write(to: URL(fileURLWithPath: o)) }
+            if args.contains("--stay") { try? await Task.sleep(nanoseconds: 14_000_000_000) }
+            b.runner.holder.letGo(nil); try? await Task.sleep(nanoseconds: 100_000_000)
         case "--ax":
             // Speed of the screen reader on the front window. --list prints the listing.
             if let a = option("--app") { NSWorkspace.shared.runningApplications.filter { $0.localizedName == a }.forEach { _ = $0.activate() }; try? await Task.sleep(nanoseconds: 700_000_000) }

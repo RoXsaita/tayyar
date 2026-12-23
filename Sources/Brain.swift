@@ -120,6 +120,9 @@ struct LineReader {
     set <id> "<text>"          put text in a field (replaces what is there), or choose an option of a popup by its name
     type "<text>"              type at the cursor; \\n makes a new line
     key <keys>                 press keys: cmd+t, return, escape, "down down return", "down x5"
+    hold <keys> [seconds]      keep one or more keys down, like fingers: "hold up", "hold up left 0.8". With seconds it lets these keys go after that time. Without, they stay down, also while you wait for the next screen, until release. Keys that were already down stay down
+    release [keys]             let these keys go, or all
+    wait <seconds>             wait; held keys stay down
     menu <Menu > Item>         choose a menu item of the front app
     scroll <up|down|left|right> <pages> [id]
     drag <id or x,y> <id or x,y>
@@ -128,7 +131,7 @@ struct LineReader {
     read ["<key words>"]       get the text of the front window; with key words only the passages about them, also from parts out of view
     look                       get a picture of the screen, only when the list is not enough
     point <id> "<note>"        draw a circle around something to show it to the user
-    confirm "<what>"           a short countdown that the user can stop. It must come right before a step that sends, posts, deletes or cannot be undone
+    confirm "<what>"           a short countdown that the user can stop. It must come right before a step that reaches other people (send, post, call, invite, share), signs in or gives access, deletes, or cannot be undone. Never for things that only the user gets: a calendar entry without guests, a reminder, a note, a file, an email only to the user. Never for clicks, typing, searches or games
     ask "<question>"           ask the user, only when you truly cannot go on
     say "<one short sentence>" tell the user the result. This ends the task
 
@@ -141,6 +144,7 @@ struct LineReader {
     - Never invent an email address, a phone number or a fact. If a needed detail is missing, look for it on the screen, or ask.
     - Write messages the way the user would: natural and short, in their voice, with no placeholders.
     - Do not press return after typing unless the app needs it to submit, such as a search box, an address bar or a chat.
+    - Games: tap with key, and use hold for keys that a player keeps down, such as the gas. To steer, keep the gas down and hold the side key for a short time: "hold up", "hold left 0.4", "hold right 0.2". Holding one direction lets the opposite one go. While you play you get a small picture of the screen with every result, about every two seconds, so plan the next two seconds in each act call and end it without release when the game should go on. In a fast game, let go of the gas before you stop to look. If the game needs a click or a key to start, do that first. Do not say anything before the game is over or the user's wish is done, because say ends the task and lets all keys go.
     - macOS keys: cmd+a selects everything in a field, cmd+up goes to the start, cmd+down to the end. For a sum in Calculator type it with = at the end.
     - When a step fails, read the reason and try another way: another element, a shortcut, the menu, find, then look. Do not repeat a step that failed.
     - Say only what is true. If you could not do it, say that and why.
@@ -196,6 +200,7 @@ struct LineReader {
     }
 
     func takeSnapshot() {
+        if let t = runner.testScreen, runner.exec.postTo != nil { snapTask = Task { t }; return }      // a test never reads his windows
         if let f = NSWorkspace.shared.frontmostApplication { reader.wake(f) }
         let r = reader
         snapTask = Task { await r.snapshot() }
@@ -497,9 +502,10 @@ struct LineReader {
     /// Runs one spoken request to its end.
     func drive(_ t: String) async {
         runner.stopped = false; runner.confirmed = nil; running = true; taskCost = 0; onRunning?(true)
+        runner.holder.begin(); runner.ownDraft = nil
         let t0 = wordsAt
         var reply = "", how = "done"
-        defer { running = false; lastUse = Date(); onRunning?(false) }
+        defer { runner.holder.letGo(nil); running = false; lastUse = Date(); onRunning?(false) }
         // Use the early request when it was made for exactly these words.
         var turn: Turn?
         if pendingWords == Brain.norm(t), let b = building { turn = await b.value }
@@ -511,7 +517,7 @@ struct LineReader {
         spec = nil; building = nil; pendingWords = ""
         hud.show("◆ Thinking", t)
         var rounds = 0, checked = false
-        while let now = turn, rounds < maxRounds {
+        while let now = turn, rounds < (runner.holder.used ? max(maxRounds, 60) : maxRounds) {
             rounds += 1
             let r = await runLines(now, words: t)
             if let e = r.error {
@@ -534,13 +540,21 @@ struct LineReader {
                 }
                 reply = s; break
             }
+            if runner.holder.used {                 // a game: a picture of this moment, and no wait for a still screen
+                async let pic = try? await runner.exec.glance()
+                let n = await runner.quickSnapshot()
+                if let p = await pic, runner.image == nil { runner.image = p; amendLast("\n" + runner.playNote(delay: now.firstLine)) }
+                if Task.isCancelled || runner.stopped { how = "stopped"; break }
+                runner.learn(n); turn = next(n, extra: runner.image); runner.image = nil
+                continue
+            }
             let n = await runner.freshSnapshot()
             if Task.isCancelled || runner.stopped { how = "stopped"; break }
             runner.learn(n)
             turn = next(n, extra: runner.image)
             runner.image = nil
         }
-        if rounds >= maxRounds && reply.isEmpty { reply = "I stopped: this took too many steps."; how = "failed" }
+        if reply.isEmpty, how == "done" { reply = "I stopped: this took too many steps."; how = "failed" }
         let secs = Date().timeIntervalSince(t0)
         cost += taskCost
         Log.write(String(format: "task %@ in %.1fs after the words, %d round(s), $%.4f", how, secs, rounds, taskCost))
@@ -588,7 +602,8 @@ struct LineReader {
                     log[k, default: []].append("STOPPED BY THE USER at: \(Brain.short(l)). Do not do it.")
                 } catch {
                     failed = true
-                    let m = (error as? ToolFail)?.msg ?? error.localizedDescription
+                    let held = runner.holder.isDown; runner.holder.letGo(nil)
+                    let m = ((error as? ToolFail)?.msg ?? error.localizedDescription) + (held ? " All keys were let go." : "")
                     Log.write("  FAILED \(Brain.quiet(l)): \((error as? ToolFail)?.at ?? "\(type(of: error))")", detail: m)
                     log[k, default: []].append("FAILED: \(Brain.short(l)) -> \(m)")
                 }
@@ -663,7 +678,7 @@ struct LineReader {
     static func quiet(_ l: String) -> String {
         let v = l.prefix { $0 != " " }
         // Only commands whose words are never private are logged in full.
-        return ["click", "double", "right", "triple", "clickxy", "key", "scroll", "drag", "window", "look"].contains(String(v)) ? String(l.prefix(80)) : "\(v) (\(l.count) characters)"
+        return ["click", "double", "right", "triple", "clickxy", "key", "scroll", "drag", "window", "look", "hold", "release", "wait"].contains(String(v)) ? String(l.prefix(80)) : "\(v) (\(l.count) characters)"
     }
     static func firstLines(_ s: String) -> String { String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400)) }
 
