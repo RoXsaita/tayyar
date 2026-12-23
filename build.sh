@@ -5,13 +5,13 @@ set -e
 cd "${0:A:h}"
 A="${TAYYAR_OUT:-$HOME/Library/Caches/tayyar-build}/Tayyar.app"; rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 swiftc -O -swift-version 5 -enable-bare-slash-regex Sources/*.swift -o "$A/Contents/MacOS/Tayyar"
-cp Resources/AppIcon.icns "$A/Contents/Resources/"
+cp -R Resources/AppIcon.icns Resources/fonts "$A/Contents/Resources/"
 cat > "$A/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>ai.suheil.tayyar</string><key>CFBundleName</key><string>Tayyar</string>
 <key>CFBundleExecutable</key><string>Tayyar</string><key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.0</string><key>LSUIElement</key><true/><key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleShortVersionString</key><string>3.0</string><key>LSUIElement</key><true/><key>CFBundleIconFile</key><string>AppIcon</string>
 <key>NSAppleEventsUsageDescription</key><string>Tayyar changes the sound volume when you ask for it.</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string><key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Tayyar listens while you hold the talk key, to hear what you want done.</string>
