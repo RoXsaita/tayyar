@@ -277,6 +277,9 @@ struct LineReader {
         s.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : " " }.joined().split(separator: " ").joined(separator: " ")
     }
 
+    /// What the English listener wrote for an Arabic sentence. It can hold a name in the right letters.
+    var other: String?
+
     func dropSpec() { spec?.cancel(); spec = nil }
 
     func instantAct(_ t: String) -> Instant.Act? {
@@ -374,7 +377,7 @@ struct LineReader {
             parts.append(contentsOf: ToolOut.image(img).content)
         }
         // The user's words are a block of their own, after everything that comes from apps.
-        parts.append(["type": "text", "text": "The user says: " + t])
+        parts.append(["type": "text", "text": "The user says: " + t + (other.map { "\n(A second listener that knows only English wrote: " + $0 + ")" } ?? "")])
         return parts
     }
 

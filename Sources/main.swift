@@ -80,7 +80,7 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 3.4 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.5 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
@@ -100,11 +100,13 @@ import SwiftUI
         listener = Listener(locale: cfg.locale)
         listener.onText = { [weak self] t, final in MainActor.assumeIsolated { self?.heard(t, final: final) } }
         listener.onLevel = { [weak self] v in MainActor.assumeIsolated { self?.hud.level(v) } }
+        listener.second = cfg.arabic && cfg.locale.hasPrefix("en")
+        if listener.second { Ears.shared.start() }
         listener.prepare()
     }
 
     func apply(_ c: Config) {
-        let speech = c.locale != cfg.locale, m = c.model != cfg.model || c.about != cfg.about || c.words != cfg.words
+        let speech = c.locale != cfg.locale || c.arabic != cfg.arabic, m = c.model != cfg.model || c.about != cfg.about || c.words != cfg.words
         cfg = c
         exec.dryRun = c.dryRun; exec.glideMs = c.glideMs
         runner.countdownSeconds = c.countdownSeconds
@@ -293,24 +295,27 @@ import SwiftUI
         guard listening else { return }
         endListening()
         hud.endListening()
-        brain.pause(lastText)                  // the words are probably complete: start now, 0.1 to 0.2 s before the final text
+        if listener.still { brain.pause(lastText) }      // the words are probably complete: start now, 0.1 to 0.2 s before the final text
         listener.stop()
     }
 
     func tick() {
         guard listening else { return }
-        let quiet = Date().timeIntervalSince(lastChange) * 1000
-        if quiet >= cfg.startAfterPauseMs, !lastText.isEmpty { brain.pause(lastText) }
+        // The second listener writes in jumps, so there the voice says when he is quiet, and not the words. In a loud room the words do.
+        let same = Date().timeIntervalSince(lastChange) * 1000, quiet = listener.quiet.map { same > 4000 ? same : min(same, $0 * 1000) } ?? same
+        if quiet >= cfg.startAfterPauseMs, !lastText.isEmpty, listener.still { brain.pause(lastText) }
         if tapMode && !lastText.isEmpty && quiet >= cfg.tapSilenceMs { stopListening() }
         if tapMode && lastText.isEmpty && quiet >= 6000 { stopListening() }
     }
 
     func heard(_ t: String, final: Bool) {
         if t != lastText { lastText = t; lastChange = Date(); if !final { brain.partial(t) } }
+        if final { brain.other = listener.arabic ? listener.first : nil }
         if !final { if listening { hud.listen(t) }; return }
         endListening()
         Log.write("final words: \(t.split(separator: " ").count)")
         if t.isEmpty { brain.dropSpec(); quietCard() } else { hud.listen(t); brain.final(t) }
+        brain.other = nil
     }
 
     /// The user clicked or typed while Tayyar works: the Mac is theirs.
@@ -445,6 +450,7 @@ if l == "keep" { let d = b.runner.ownDraft; b.runner.kept = d; continue }
             if let (i, _) = TypeBox().picture(args.count > 3 ? args[3] : "", app: NSWorkspace.shared.icon(forFile: "/System/Applications/Notes.app"), name: "Notes") { try? NSBitmapImageRep(cgImage: i).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2])) }
         case "--film": await Film.make(args[2], stills: option("--stills"), only: option("--only"))
         case "--stt": _ = await Listener.transcribeFile(args[2], locale: option("--locale") ?? "en-US", words: Config.load().words + ["Claude", "ChatGPT", "Gmail"])
+        case "--ears": await Listener.earsTest(Array(args.dropFirst(2)))
         case "--status":
             print("sign-in: \(Auth().kind)")
             print("screen recording: \(CGPreflightScreenCaptureAccess())  accessibility: \(AXIsProcessTrusted())  microphone: \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")

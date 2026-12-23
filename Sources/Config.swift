@@ -5,6 +5,7 @@ struct Config {
     var model = Config.defaultModel
     var effort = "low"              // low | medium | high
     var locale = "en-US"            // speech language: en-US, en-GB, ar-SA
+    var arabic = true               // a second listener on this Mac for Arabic, and for Arabic mixed with English
     var countdownSeconds = 3.0      // before risky steps
     var dryRun = false              // true: reads the screen, no clicks or keys
     var glideMs = 24.0              // visible cursor glide before a click
@@ -36,7 +37,7 @@ struct Config {
         s("model", \.model); s("effort", \.effort); s("locale", \.locale); s("about", \.about)
         n("countdownSeconds", \.countdownSeconds); n("glideMs", \.glideMs); n("maxShotWidth", \.maxShotWidth)
         n("keepSessionSeconds", \.keepSessionSeconds); n("startAfterPauseMs", \.startAfterPauseMs); n("tapSilenceMs", \.tapSilenceMs)
-        b("dryRun", \.dryRun); b("early", \.early); b("instant", \.instant); b("fallbacks", \.fallbacks); b("speak", \.speak); b("titles", \.titles)
+        b("dryRun", \.dryRun); b("early", \.early); b("instant", \.instant); b("fallbacks", \.fallbacks); b("speak", \.speak); b("titles", \.titles); b("arabic", \.arabic)
         if let v = d["talkKey"] as? String, TalkKey(v) != nil { c.talkKey = v }
         if let v = d["talkArmMs"] as? Double { c.talkArmMs = max(0, min(v, 600)) }
         if let v = d["words"] as? [String] { c.words = v }
