@@ -1,12 +1,16 @@
 import AppKit
 import AVFoundation
+import CoreAudio
 import Speech
 
 /// Live speech to text on this Mac (nothing goes to a server), with Apple's DictationTranscriber.
 /// Measured 22 Dec 2026: words are final about 0.05 s after the sound ends.
 final class Listener {
     let locale: Locale
-    let engine = AVAudioEngine()
+    /// Bound to one microphone. A headset that comes or goes changes the microphone, and then a new engine is made.
+    private var engine = AVAudioEngine()
+    private var testFormat: AVAudioFormat?      // only --mictest: a wrong format, which raises the exception of a changed headset
+    private var stale = false, watch: NSObjectProtocol?
     var onLevel: ((Float) -> Void)?
     var onText: ((String, Bool) -> Void)?       // (text, isFinal), always on the main thread
     var words: [String] = []                    // names that help the recogniser: apps, people, labels on the screen
@@ -60,9 +64,45 @@ final class Listener {
         let me = round
         let (seq, cont) = AsyncStream<AnalyzerInput>.makeStream()
         s.input = cont
+        do { try openMic(cont, fmt) } catch { live = nil; finished = true; cont.finish(); prepare(); throw error }
+        read(s, me)
+        let hints = Array(words.prefix(150))
+        Task {
+            let c = AnalysisContext(); c.contextualStrings[.general] = hints
+            try? await s.analyzer.setContext(c)
+            do { try await s.analyzer.start(inputSequence: seq) } catch { Log.write("speech start failed: \(error)") }
+        }
+    }
+
+    /// Connects the microphone that the Mac uses now. AVAudioEngine raises an Objective-C exception, which ends the app,
+    /// when its idea of the microphone is old. So the exception is caught, and a new engine gets a second and a third try.
+    @MainActor private func openMic(_ cont: AsyncStream<AnalyzerInput>.Continuation, _ fmt: AVAudioFormat) throws {
+        var why: Error = ToolFail("No microphone found.")
+        for n in 0..<3 {
+            if n > 0 || stale { newEngine() }
+            var bad: Error?
+            let raised = TYCatch { do { try self.connect(cont, fmt) } catch { bad = error } }
+            if raised == nil && bad == nil { if n > 0 { Log.write("microphone: new engine helped, try \(n + 1)") }; return }
+            if let raised { Log.write("microphone: \(raised)") }
+            why = bad ?? ToolFail("The microphone changed. Try again.")
+            stale = true
+        }
+        throw why
+    }
+
+    private func newEngine() {
+        let old = engine
+        _ = TYCatch { if old.isRunning { old.stop() }; old.inputNode.removeTap(onBus: 0) }
+        if let watch { NotificationCenter.default.removeObserver(watch) }
+        watch = nil
+        engine = AVAudioEngine(); stale = false
+    }
+
+    private func connect(_ cont: AsyncStream<AnalyzerInput>.Continuation, _ fmt: AVAudioFormat) throws {
         let node = engine.inputNode
-        let mic = node.outputFormat(forBus: 0)
-        guard mic.sampleRate > 0, mic.channelCount > 0 else { finished = true; throw ToolFail("No microphone found.") }
+        var mic = node.outputFormat(forBus: 0)
+        if let t = testFormat { mic = t; testFormat = nil }
+        guard mic.sampleRate > 0, mic.channelCount > 0 else { throw ToolFail("No microphone found.") }
         let conv = AVAudioConverter(from: mic, to: fmt)
         converter = conv
         var lastLevel = Date.distantPast
@@ -77,13 +117,21 @@ final class Listener {
             DispatchQueue.main.async { self?.onLevel?(v) }
         }
         engine.prepare()
-        do { try engine.start() } catch { finished = true; node.removeTap(onBus: 0); throw error }
-        read(s, me)
-        let hints = Array(words.prefix(150))
-        Task {
-            let c = AnalysisContext(); c.contextualStrings[.general] = hints
-            try? await s.analyzer.setContext(c)
-            do { try await s.analyzer.start(inputSequence: seq) } catch { Log.write("speech start failed: \(error)") }
+        try engine.start()
+        if watch == nil { observe() }
+    }
+
+    /// The microphone changed, for example because a headset connected. While he talks, the new one takes over in the same sentence.
+    private func observe() {
+        let mine = engine
+        watch = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: mine, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.engine === mine else { return }
+                self.stale = true
+                guard let s = self.live, !self.finished, let cont = s.input, let fmt = s.format, !mine.isRunning else { return }
+                Log.write("microphone changed while listening")
+                do { try self.openMic(cont, fmt) } catch { Log.write("microphone: no new one"); self.stop() }
+            }
         }
     }
 
@@ -132,8 +180,7 @@ final class Listener {
     }
 
     private func stopMic() {
-        if engine.isRunning { engine.stop() }
-        engine.inputNode.removeTap(onBus: 0)
+        if let raised = TYCatch({ if self.engine.isRunning { self.engine.stop() }; self.engine.inputNode.removeTap(onBus: 0) }) { Log.write("microphone: \(raised)"); stale = true }
     }
 
     @MainActor func cancel() {
@@ -160,6 +207,47 @@ final class Listener {
     }
 
     /// Test: a sound file at real speed, through the same engine. Prints the words with times.
+    /// Test: the microphone changes between two uses and during one, as with a headset. Prints how many sounds came in.
+    @MainActor static func micTest() async {
+        func prop(_ sel: AudioObjectPropertySelector) -> AudioObjectPropertyAddress { .init(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain) }
+        var dev = AudioDeviceID(0), n = UInt32(4), a = prop(kAudioHardwarePropertyDefaultInputDevice)
+        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n, &dev)
+        var busy = UInt32(0); n = 4; a = prop(kAudioDevicePropertyDeviceIsRunningSomewhere)
+        AudioObjectGetPropertyData(dev, &a, 0, nil, &n, &busy)
+        guard busy == 0 else { print("the microphone is in use, no test"); return }
+        // The other microphones on this Mac, to switch to and back.
+        a = prop(kAudioHardwarePropertyDevices); AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n)
+        var all = [AudioDeviceID](repeating: 0, count: Int(n) / 4); AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n, &all)
+        let other = all.first { d in
+            var n = UInt32(0), a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput, mElement: 0)
+            AudioObjectGetPropertyDataSize(d, &a, 0, nil, &n); return d != dev && n > 0
+        }
+        func set(_ d: AudioDeviceID) async {
+            var d = d, a = prop(kAudioHardwarePropertyDefaultInputDevice); let st = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, 4, &d)
+            try? await Task.sleep(nanoseconds: 400_000_000); print("  microphone switched to device \(d), status \(st)")
+        }
+        let l = Listener(locale: "en-US"); var levels = 0
+        l.onLevel = { _ in levels += 1 }
+        func use(_ what: String, during: (() async -> Void)? = nil) async {
+            l.prepare(); for _ in 0..<60 where l.ready == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
+            levels = 0; let t = Date()
+            do { try l.start(); let ms = Int(Date().timeIntervalSince(t) * 1000); await during?(); try? await Task.sleep(nanoseconds: 600_000_000); print("\(what): opened in \(ms) ms, \(levels) sound levels, engine rate \(Int(l.engine.inputNode.outputFormat(forBus: 0).sampleRate))") }
+            catch { print("\(what): \(error)") }
+            l.cancel()
+        }
+        await use("first use")
+        await use("second use")
+        l.testFormat = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1); await use("wrong format, as after a headset change")
+        await use("next use")
+        if let other {
+            await set(other); await use("another microphone")
+            await set(dev); await use("back again")
+            await use("change while listening") { await set(other) }
+            await set(dev); await use("last use")
+        }
+        var now = AudioDeviceID(0); n = 4; a = prop(kAudioHardwarePropertyDefaultInputDevice); AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n, &now)
+        print("microphone before \(dev), now \(now)")
+    }
     static func languages(_ all: [String]) async -> String {
         var out: [String] = []
         for l in all { out.append("\(l): \(await AssetInventory.status(forModules: [Session(Locale(identifier: l)).transcriber]))") }

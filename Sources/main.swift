@@ -79,7 +79,7 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 3.0 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.1 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
@@ -265,6 +265,7 @@ import SwiftUI
         listener.words = hints()
         do { try listener.start() } catch {
             hud.show("✕ Microphone", (error as? ToolFail)?.msg ?? error.localizedDescription, hideAfter: 5)
+            Log.write("listen failed: \((error as? ToolFail)?.msg ?? "\(error)")")
             if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
             return
         }
@@ -407,6 +408,7 @@ if args.count > 1, args[1].hasPrefix("--") {
             w.layoutIfNeeded(); try? await Task.sleep(nanoseconds: 500_000_000)
             let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2]))
+        case "--mictest": Log.echo = true; await Listener.micTest()
         case "--languages":
             print(await Listener.languages(["en-US", "en-GB", "ar-SA"]))
         case "--typebox":
