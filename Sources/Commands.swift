@@ -355,6 +355,7 @@ enum Guard {
         if stopped { throw UserStopped() }
         holder.touch()
         if holder.isDown, !Runner.withKeysDown(c) { holder.letGo(nil) }
+        switch c { case .hold, .release, .wait, .look: break; default: holdChecked = nil }      // the focus may have moved
         if exec.postTo != nil, !Runner.withKeysDown(c) { switch c { case .say, .ask: break; default: throw ToolFail("Only keys work in this test.") } }
         if c.isAction, !Runner.keepsDraft(c) { ownDraft = nil }
         if c.isAction {
@@ -637,14 +638,15 @@ enum Guard {
         }
     }
 
-    private var holdChecked: (pid: pid_t, at: Date)?
+    private(set) var holdChecked: (pid: pid_t, at: Date)?
     /// A letter that is held in a text field would write itself many times, and space can press a button.
     private func gateHold(_ codes: [CGKeyCode]) async throws {
         if exec.dryRun { return }
         let pid = front?.processIdentifier ?? 0
         if IsSecureEventInputEnabled() { throw ToolFail(Runner.password) }
         guard codes.contains(where: { $0 <= 50 }) else { return }
-        if let h = holdChecked, h.pid == pid, Date().timeIntervalSince(h.at) < 15 { return }
+        // Space can press the button that has the focus, so it is checked every time.
+        if !codes.contains(49), let h = holdChecked, h.pid == pid, Date().timeIntervalSince(h.at) < 15 { return }
         try await gatePassword()
         if let f = await reader.focus(pid: pid), ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(f.role) { throw ToolFail("The cursor is in a text field, so a held letter would write itself. Click the game first.") }
         if codes.contains(49) { try await gateReturn() }
