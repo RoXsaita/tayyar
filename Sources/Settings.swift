@@ -175,7 +175,7 @@ struct Panel: View {
         ScrollView {
             VStack(spacing: 12) {
                 VStack(spacing: 11) {
-                    pick("Talk key: hold it, or tap it", m.bind("talkKey", \.talkKey), [("Right Shift ⇧", "right-shift"), ("Right Option ⌥", "right-option"), ("Right Command ⌘", "right-command"), ("fn", "fn")])
+                    pick("Talk key: hold it, or tap it", m.bind("talkKey", \.talkKey), [("Right Command ⌘", "right-command"), ("Right Shift ⇧", "right-shift"), ("Right Option ⌥", "right-option"), ("fn", "fn")])
                     Divider()
                     pick("Language I speak", m.bind("locale", \.locale), [("English (US)", "en-US"), ("English (UK)", "en-GB"), ("Arabic", "ar-SA")])
                     Divider()

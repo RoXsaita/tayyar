@@ -19,7 +19,7 @@ struct Config {
     var tapSilenceMs = 1000.0       // tap mode: stop listening after this much silence
     var fallbacks = true            // server-side refusal fallback
     var speak = false               // read answers aloud
-    var talkKey = "right-option"    // hold-to-talk key: right-option | right-shift | right-command | fn
+    var talkKey = "right-command"    // hold-to-talk key: right-option | right-shift | right-command | fn
     var talkArmMs = 0.0             // the key must be held this long, alone, before listening starts (stops typing from starting it)
     var words: [String] = []        // names the user often says
     var about = ""                  // things the user wants Tayyar to know

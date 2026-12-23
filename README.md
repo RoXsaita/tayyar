@@ -4,7 +4,7 @@ A voice pilot for the Mac. You hold a key and talk; it reads the front window, p
 
 ## Use
 
-- **Talk:** hold the talk key, speak, let go. Or tap it once and speak; it stops after 1 s of quiet. Backup: Control + Option + Command + Space.
+- **Talk:** hold the talk key (right Command; change it in Settings), speak, let go. Or tap it once and speak; it stops after 1 s of quiet. Backup: Control + Option + Command + Space.
 - **Type instead:** Control + Option + Command + T.
 - **Correct it:** talk again while it works, or within 5 minutes. It continues the same conversation.
 - **Stop:** Esc twice, say "stop", or click or type yourself. In a countdown one Esc, a click or a key is enough, and nothing is sent.

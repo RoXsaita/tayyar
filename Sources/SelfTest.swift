@@ -387,6 +387,20 @@ import AppKit
             t = await press("type \"a b\"", "Buy now", afterTab: false); check(!t.contains { $0.hasPrefix("type") }, "a space never pays: \(t)")
             t = await press("type \"a b\"", "Bold", afterTab: false); check(t == ["type a b"], "other buttons are free: \(t)")
         }
+        // The talk key is a normal Command key too: alone it talks, with another key or the left Command it does not
+        do {
+            let w = EscWatch(); var got: [String] = []
+            w.talk = TalkKey("right-command")!
+            w.onTalkKey = { got.append($0 ? "down" : "up") }; w.onOtherKey = { got.append("other") }; w.onMouseDown = { got.append("click") }
+            func send(_ code: CGKeyCode, _ t: CGEventType, _ f: UInt64) async {
+                let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.type = t; e.flags = CGEventFlags(rawValue: f)
+                e.setIntegerValueField(.eventSourceUnixProcessID, value: 0); w.handle(t, e); try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+            await send(54, .flagsChanged, 0x100010); await send(54, .flagsChanged, 0); check(got == ["down", "up"], "right Command alone: \(got)"); got = []
+            await send(54, .flagsChanged, 0x100010); await send(8, .keyDown, 0x100010); await send(54, .flagsChanged, 0); check(got == ["down", "other", "up"], "right Command + C is a shortcut: \(got)"); got = []
+            await send(55, .flagsChanged, 0x100008); await send(8, .keyDown, 0x100008); await send(55, .flagsChanged, 0); check(!got.contains("down"), "the left Command never talks: \(got)"); got = []
+            await send(60, .flagsChanged, 0x20004); await send(61, .flagsChanged, 0x80040); check(!got.contains("down"), "right Shift and right Option are free: \(got)")
+        }
         // Stop
         do {
             let b = brain(Wire([]), a), ex = b.runner.exec

@@ -31,12 +31,12 @@ final class HotKey {
     }
 }
 
-/// Watches the real keyboard (listen only): Esc, the talk key (right Option by default), and any other key press.
+/// Watches the real keyboard (listen only): Esc, the talk key (right Command by default), and any other key press.
 /// Ignores keys this app posts.
 final class EscWatch {
     var onEsc: (() -> Void)?
     var onTalkKey: ((Bool) -> Void)?   // true = pressed
-    var talk = TalkKey("right-option")!
+    var talk = TalkKey("right-command")!
     var onOtherKey: (() -> Void)?
     var onMouseDown: (() -> Void)?
     var tap: CFMachPort?
@@ -50,27 +50,7 @@ final class EscWatch {
                                 eventsOfInterest: mask, callback: { _, type, event, ud in
             guard let ud else { return Unmanaged.passUnretained(event) }
             let w = Unmanaged<EscWatch>.fromOpaque(ud).takeUnretainedValue()
-            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                if let t = w.tap { CGEvent.tapEnable(tap: t, enable: true) }
-                return Unmanaged.passUnretained(event)
-            }
-            let mine = event.getIntegerValueField(.eventSourceUserData) == MAGIC
-                || event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(ProcessInfo.processInfo.processIdentifier)
-            if mine { return Unmanaged.passUnretained(event) }
-            if type == .leftMouseDown { DispatchQueue.main.async { w.onMouseDown?() }; return Unmanaged.passUnretained(event) }
-            let code = event.getIntegerValueField(.keyboardEventKeycode)
-            if type == .flagsChanged && code == w.talk.code {
-                let down = event.flags.rawValue & w.talk.deviceMask != 0
-                if down != w.talkDown {
-                    w.talkDown = down
-                    DispatchQueue.main.async { w.onTalkKey?(down) }
-                }
-            } else if type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-                if code == 53 { DispatchQueue.main.async { w.onEsc?() } }
-                else { DispatchQueue.main.async { w.onOtherKey?() } }
-            } else if type == .flagsChanged {
-                DispatchQueue.main.async { w.onOtherKey?() }
-            }
+            w.handle(type, event)
             return Unmanaged.passUnretained(event)
         }, userInfo: me)
         guard let tap else { return false }
@@ -78,5 +58,29 @@ final class EscWatch {
         CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         return true
+    }
+
+    func handle(_ type: CGEventType, _ event: CGEvent) {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }
+            return
+        }
+        let mine = event.getIntegerValueField(.eventSourceUserData) == MAGIC
+            || event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(ProcessInfo.processInfo.processIdentifier)
+        if mine { return }
+        if type == .leftMouseDown { DispatchQueue.main.async { self.onMouseDown?() }; return }
+        let code = event.getIntegerValueField(.keyboardEventKeycode)
+        if type == .flagsChanged && code == talk.code {
+            let down = event.flags.rawValue & talk.deviceMask != 0
+            if down != talkDown {
+                talkDown = down
+                DispatchQueue.main.async { self.onTalkKey?(down) }
+            }
+        } else if type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+            if code == 53 { DispatchQueue.main.async { self.onEsc?() } }
+            else { DispatchQueue.main.async { self.onOtherKey?() } }
+        } else if type == .flagsChanged {
+            DispatchQueue.main.async { self.onOtherKey?() }
+        }
     }
 }

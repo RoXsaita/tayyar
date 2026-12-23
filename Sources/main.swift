@@ -64,7 +64,7 @@ import SwiftUI
         typeBox.warm()
         typeBox.onSubmit = { [weak self] t in self?.typed(t) }
         typeBox.past = { [weak self] in var seen = Set<String>(); return (self?.model.history ?? []).map(\.words).filter { seen.insert($0).inserted } }
-        esc.talk = TalkKey(cfg.talkKey) ?? TalkKey("right-option")!
+        esc.talk = TalkKey(cfg.talkKey) ?? TalkKey("right-command")!
         let tapOK = AXIsProcessTrusted() && esc.start()
         esc.onEsc = { [weak self] in self?.escPressed() }
         esc.onTalkKey = { [weak self] down in self?.talkKey(down) }
@@ -73,14 +73,19 @@ import SwiftUI
             self.chord = true; self.armTimer?.invalidate()
             if self.esc.talkDown { self.cancelChord() } else { self.tookOver("key") }
         }
-        esc.onMouseDown = { [weak self] in self?.tookOver("click") }
+        esc.onMouseDown = { [weak self] in
+            guard let self else { return }
+            // The talk key with a click is a shortcut, such as Command+click. Once Tayyar listens, a click draws.
+            if self.esc.talkDown, !self.listening { self.chord = true; self.armTimer?.invalidate() }
+            self.tookOver("click")
+        }
 
         // Browsers and Electron apps build their element list when asked; ask before the first request.
         for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular { reader.wake(a) }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 3.6.2 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.6.3 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
@@ -212,7 +217,7 @@ import SwiftUI
     // Talk key: hold to talk, or tap to start and stop on silence. Ignored when used with another key.
     var chord = false
     var armTimer: Timer?
-    var talkLabel: String { TalkKey(cfg.talkKey)?.label ?? "right ⌥" }
+    var talkLabel: String { TalkKey(cfg.talkKey)?.label ?? "right ⌘" }
     var keyAt = Date()
     var stopTap = false
 

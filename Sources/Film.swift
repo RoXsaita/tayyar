@@ -100,7 +100,7 @@ import QuartzCore
             func want(_ n: String) -> Bool { only == nil || only!.split(separator: ",").contains(Substring(n)) }
             await wait(0.4)
             if want("ready") {
-                hud.show("✈︎ Tayyar is ready", "Hold right ⇧ and talk"); await wait(0.6); shot("ready"); await wait(1); hud.hide(); await wait(0.5)
+                hud.show("✈︎ Tayyar is ready", "Hold right ⌘ and talk"); await wait(0.6); shot("ready"); await wait(1); hud.hide(); await wait(0.5)
             }
             if want("titles") {
                 let t = "Solve this puzzle for me"
