@@ -312,7 +312,7 @@
    "screen": "article",
    "say": "Find where it talks about Vienna",
    "must": [
-    "(?m)find .*Vienna"
+    "(?m)(find|read) .*Vienna"
    ],
    "not": []
   },

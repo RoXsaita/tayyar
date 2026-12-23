@@ -124,7 +124,7 @@ struct LineReader {
     key <keys>                 press keys: cmd+t, return, escape, "down down return", "down x5"
     hold <keys> [seconds]      keep one or more keys down, like fingers: "hold up", "hold up left 0.8". With seconds it lets these keys go after that time. Without, they stay down, also while you wait for the next screen, until release. Keys that were already down stay down
     release [keys]             let these keys go, or all
-    wait <seconds>             only while a game runs, or when you looked and something still loads. Never after open, url or click, because the app waits for these by itself. It ends early when the screen stands still. Held keys stay down
+    wait <seconds>             for games: wait; held keys stay down. Pages and apps need no wait
     menu <Menu > Item>         choose a menu item of the front app
     scroll <up|down|left|right> <pages> [id]
     drag <id or x,y> <id or x,y>
@@ -144,7 +144,7 @@ struct LineReader {
     - Use the app the user named. If they name an app that is already in the window list, open it and work there. "Ask Claude" or "ask ChatGPT" means: open that app, type the question in its message field and press return.
     - If the user asks a question about the screen, answer it with say. To answer from a long page use read with two to four key words from the question, right after the page opens and in the same act call. Use read without words only for a summary. If a page gives several figures, say the newest one and its year. If the answer is general knowledge, just say it.
     - Never invent an email address, a phone number or a fact. If a needed detail is missing, look for it on the screen, or ask.
-    - Write messages the way the user would: natural and short, in their voice, with no placeholders.
+    - Write messages the way the user would: natural and short, in their voice, with no placeholders. "Write" or "draft" an email means: leave it open and unsent, and say it is ready. Send only when the user says send, tell, text, message or reply.
     - Do not press return after typing unless the app needs it to submit, such as a search box, an address bar or a chat.
     - Games: tap with key, and use hold for keys that a player keeps down, such as the gas. To steer, keep the gas down and hold the side key for a short time: "hold up", "hold left 0.4", "hold right 0.2". Holding one direction lets the opposite one go. While you play you get a small picture of the screen with every result, about every two seconds, so plan the next two seconds in each act call and end it without release when the game should go on. In a fast game, let go of the gas before you stop to look. If the game needs a click or a key to start, do that first. Do not say anything before the game is over or the user's wish is done, because say ends the task and lets all keys go.
     - macOS keys: cmd+a selects everything in a field, cmd+up goes to the start, cmd+down to the end. For a sum in Calculator type it with = at the end.
