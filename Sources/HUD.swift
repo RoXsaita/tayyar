@@ -263,7 +263,8 @@ struct Step {
 
         // Place: the middle while you talk, the bottom while it works.
         let u = stage.usable
-        let at = live ? CGPoint(x: u.midX, y: u.midY) : CGPoint(x: u.midX, y: u.maxY - 26 - h / 2)
+        var at = live ? CGPoint(x: u.midX, y: u.midY) : CGPoint(x: u.midX, y: u.maxY - 26 - h / 2)
+        if s == .countdown, let k = keepClear { at = HUD.spot(at, CGSize(width: w, height: h), k, in: u) }
         let new = CGSize(width: w.rounded(), height: h.rounded())
         func move(_ l: CALayer, _ key: String, _ p: Any) { if first { still { l.setValue(p, forKeyPath: key) } } else { l.spring(key, to: p, damping: 27, stiffness: 360) } }
         for l in [card, clip] { move(l, "bounds.size", NSValue(size: new)) }
@@ -295,6 +296,13 @@ struct Step {
 
     // MARK: countdown
 
+    /// The text that waits for the user's look. The countdown goes to the top when it would cover it.
+    var keepClear: CGRect?
+    static func spot(_ at: CGPoint, _ size: CGSize, _ text: CGRect, in u: CGRect) -> CGPoint {
+        func covers(_ p: CGPoint) -> Bool { CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2, width: size.width, height: size.height).insetBy(dx: -8, dy: -8).intersects(text) }
+        let top = CGPoint(x: at.x, y: u.minY + 60 + size.height / 2)
+        return covers(at) && !covers(top) ? top : at
+    }
     /// `left` seconds of the countdown for this step. The bar drains by itself; the number flips.
     func count(_ what: String, left: Int) {
         Log.write("hud: ▲", detail: "\(what) \(left)")

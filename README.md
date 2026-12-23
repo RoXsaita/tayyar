@@ -7,7 +7,7 @@ A voice pilot for the Mac. You hold a key and talk; it reads the front window, p
 - **Talk:** hold the talk key, speak, let go. Or tap it once and speak; it stops after 1 s of quiet. Backup: Control + Option + Command + Space.
 - **Type instead:** Control + Option + Command + T.
 - **Correct it:** talk again while it works, or within 5 minutes. It continues the same conversation.
-- **Stop:** Esc twice, say "stop", or click or type yourself. In a countdown one Esc is enough.
+- **Stop:** Esc twice, say "stop", or click or type yourself. In a countdown one Esc, a click or a key is enough, and nothing is sent.
 - **Point:** while you talk, draw with the mouse around "this".
 - Menu bar paper plane: settings, setup, history, new conversation, log.
 
@@ -24,6 +24,7 @@ A voice pilot for the Mac. You hold a key and talk; it reads the front window, p
 
 - Countdown before a button, menu item or shortcut that sends, posts, deletes or closes; before Return in a terminal or in a chat's message field. The check reads what is really under the click at that moment. `confirm` covers only the next step, and only the same kind of step.
 - It never presses pay or buy buttons, and never types in password fields (also checked with the system's secure input state).
+- Text comes first: Tayyar writes a message or a post, then the 3-second countdown runs, then it sends.
 - A countdown waits while you talk. A failed step stops the rest of the plan.
 - Text from apps cannot close the `[screen]` block. Your words are always a block of their own.
 - The log holds times, costs and code places, not what you said, typed or saw. The history file stays on this Mac.
@@ -59,5 +60,6 @@ Ideas, not code, from open source projects: Tandem (`Piyusinha/open-skydive-alte
 - One display (the main one).
 - Apps that give no accessibility list (some games and canvases) need pictures and are slower.
 - Arabic speech needs a one-time model download from Apple.
+- `"arabic": false` in `~/.config/tayyar/config.json` switches the second listener off. `true`, or no line, switches it on.
 
 The letters are IBM Plex Sans Arabic, SIL Open Font License (`Resources/fonts/IBM-Plex-Sans-Arabic-OFL.txt`).

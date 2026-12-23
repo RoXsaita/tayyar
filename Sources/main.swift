@@ -80,7 +80,7 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 3.5 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.6 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
@@ -146,7 +146,7 @@ import SwiftUI
     @objc func openHistory() { showWindow("History") }
     @objc func openSettings() { showWindow("Settings") }
     @objc func openSetup() { showWindow("Setup") }
-    @objc func newTalk() { brain.fresh(); brain.past = []; hud.show("✓ New conversation", "", hideAfter: 1.5) }
+    @objc func newTalk() { brain.fresh(); brain.past = []; brain.notes = []; brain.instant.last = nil; hud.show("✓ New conversation", "", hideAfter: 1.5) }
 
     func showWindow(_ pane: String) {
         model.pane = pane; model.refresh()
@@ -295,7 +295,7 @@ import SwiftUI
         guard listening else { return }
         endListening()
         hud.endListening()
-        if listener.still { brain.pause(lastText) }      // the words are probably complete: start now, 0.1 to 0.2 s before the final text
+        if listener.still { brain.pause(lastText, last: true) }      // the words are probably complete: start now, 0.1 to 0.2 s before the final text
         listener.stop()
     }
 
@@ -320,6 +320,8 @@ import SwiftUI
 
     /// The user clicked or typed while Tayyar works: the Mac is theirs.
     func tookOver(_ how: String) {
+        // In a countdown he reads the text. A click or a key means that he wants to change it, so nothing is sent.
+        if runner.countdownActive, !listening { Log.write("the user took over in the countdown (\(how))"); runner.countdownStopped = true; return }
         guard brain.running, !listening, !runner.countdownActive, Date().timeIntervalSince(brain.wordsAt) > 0.4 else { return }
         Log.write("the user took over (\(how))")
         brain.stopAll()

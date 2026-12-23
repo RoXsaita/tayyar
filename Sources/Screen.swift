@@ -673,13 +673,13 @@ final class ScreenReader {
         }
     }
 
-    struct Focus { var role = "", secure = false, value = "", label = "" }
+    struct Focus { var role = "", secure = false, value = "", label = "", frame = CGRect.zero }
     func focus(pid: pid_t) async -> Focus? {
         await onQueue {
             let ax = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(ax, 0.25)
             guard let f = ScreenReader.element(ax, kAXFocusedUIElementAttribute as String), let n = ScreenReader.node(f) else { return nil }
-            return Focus(role: n.role, secure: n.subrole == "AXSecureTextField", value: n.valueText, label: n.title.isEmpty ? n.desc : n.title)
+            return Focus(role: n.role, secure: n.subrole == "AXSecureTextField", value: n.valueText, label: n.title.isEmpty ? n.desc : n.title, frame: n.frame.isNull ? .zero : n.frame)
         }
     }
 
@@ -715,19 +715,36 @@ final class ScreenReader {
     }
 
     /// The names of what is under a point: the thing itself and the buttons or links around it.
-    func labels(at p: CGPoint) async -> [String] {
+    static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+    /// True when this place is in a field for text.
+    func isText(at p: CGPoint) async -> Bool {
+        await onQueue {
+            var a: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &a) == .success else { return false }
+            for _ in 0..<5 { guard let x = a, let n = ScreenReader.node(x) else { return false }; if ScreenReader.textRoles.contains(n.role) { return true }; if ["AXButton", "AXLink", "AXWindow", "AXWebArea"].contains(n.role) { return false }; a = ScreenReader.element(x, kAXParentAttribute as String) }
+            return false
+        }
+    }
+    func isEnabled(_ x: AXUIElement) async -> Bool { await onQueue { (ScreenReader.attr(x, kAXEnabledAttribute as String) as? Bool) ?? false } }
+    /// A plain address. One with a query or a # can do something, so it does not count.
+    static func opensPage(_ u: URL?) -> Bool { guard let u, ["http", "https"].contains(u.scheme ?? ""), u.query == nil, u.fragment == nil else { return false }; return u.path.count > 1 }
+    func labels(at p: CGPoint) async -> [Guard.Seen] {
         await onQueue {
             var top: AXUIElement?
             guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &top) == .success else { return [] }
-            var out: [String] = [], a = top
+            var out: [Guard.Seen] = [], a = top
             for i in 0..<7 {
                 guard let x = a, let n = ScreenReader.node(x) else { break }
                 if ["AXWindow", "AXWebArea", "AXScrollArea"].contains(n.role) { break }
+                // A field named "Post text" or "Send a message" is a place to write. A click in it sends nothing.
+                if ScreenReader.textRoles.contains(n.role) { out.removeAll { !$0.button }; break }
                 let acts = ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton"].contains(n.role)
                 if i == 0 || acts {
                     var b = 12
                     let l = !n.title.isEmpty ? n.title : !n.desc.isEmpty ? n.desc : n.role == "AXStaticText" ? n.valueText : acts ? ScreenReader.innerText(n, budget: &b) : ""
-                    if !l.isEmpty { out.append(ScreenReader.clean(l, 100)) }
+                    let page = n.role == "AXLink" && ScreenReader.opensPage(ScreenReader.attr(x, "AXURL") as? URL)
+                    if page { out.removeAll { !$0.button } }      // the words inside the link are the link
+                    if !l.isEmpty { out.append(.init(text: ScreenReader.clean(l, 100), button: acts && n.role != "AXLink", page: page)) }
                 }
                 a = ScreenReader.element(x, kAXParentAttribute as String)
             }

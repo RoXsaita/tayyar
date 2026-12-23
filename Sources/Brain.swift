@@ -133,7 +133,7 @@ struct LineReader {
     read ["<key words>"]       get the text of the front window; with key words only the passages about them, also from parts out of view
     look                       get a picture of the screen, only when the list is not enough
     point <id> "<note>"        draw a circle around something to show it to the user
-    confirm "<what>"           a short countdown that the user can stop. It must come right before a step that reaches other people (send, post, call, invite, share), signs in or gives access, deletes, or cannot be undone. Never for things that only the user gets: a calendar entry without guests, a reminder, a note, a file, an email only to the user. Never for clicks, typing, searches or games
+    confirm "<what>"           a short countdown that the user can stop. It must come right before a step that reaches other people (send, post, call, invite, share), signs in or gives access, deletes, or cannot be undone. The user reads a message in that time, so all of its text comes before the confirm. Never for things that only the user gets: a calendar entry without guests, a reminder, a note, a file, an email only to the user. Never for clicks, typing, searches or games
     ask "<question>"           ask the user, only when you truly cannot go on
     say "<one short sentence>" tell the user the result. This ends the task
 
@@ -214,7 +214,7 @@ struct LineReader {
 
     /// The talk key went down: read the screen and open the connection while the user takes a breath.
     func keyDown() {
-        keyAt = Date(); firstAction = nil; opened = nil; specCount = 0
+        keyAt = Date(); firstAction = nil; opened = nil; opening = nil; openTried = false; specCount = 0
         dropSpec()
         takeSnapshot()
         warm()
@@ -224,7 +224,7 @@ struct LineReader {
         if let t = runner.testScreen, runner.exec.postTo != nil { snapTask = Task { t }; return }      // a test never reads his windows
         if let f = NSWorkspace.shared.frontmostApplication { reader.wake(f) }
         let r = reader
-        snapTask = Task { await r.snapshot() }
+        snapTask = Task { let s = await r.snapshot(); if !running { runner.learn(s) }; return s }      // "click Compose" is matched with the screen of now
     }
 
     /// Keeps a connection open, so the first request does not pay for the handshake. Free call.
@@ -242,14 +242,24 @@ struct LineReader {
     /// Live words. Opens a named app at once when the rest of the sentence goes on ("open Notes and ..."),
     /// and asks the model early when the user pauses.
     func partial(_ t: String) {
-        guard !running, opened == nil, cfg.early, let (name, url) = runner.exec.appNamed(in: t), Brain.goesOn(t, after: name) else { return }
-        opened = name
+        guard !running, !openTried, cfg.early, let (name, _) = runner.exec.appNamed(in: t), Brain.goesOn(t, after: name) else { return }
+        openEarly(name)
+    }
+    var opening: Task<Bool, Never>?, openTried = false       // the app that opens while the user still talks
+
+    func openEarly(_ name: String) {
+        opened = name; openTried = true
         runner.exec.stopped = false
         Log.write(String(format: "early open %@ %.2fs after the key", name, Date().timeIntervalSince(keyAt)))
         dropSpec()
-        _ = url
+        let o = Task { [weak self, runner] in
+            let ok = (try? await runner.exec.openApp(name)) != nil
+            if !ok, let self, self.opened == name { self.opened = nil }      // Claude must not hear that it is open
+            return ok
+        }
+        opening = o
         snapTask = Task { [runner, reader] in
-            _ = try? await runner.exec.openApp(name)
+            _ = await o.value
             if let f = NSWorkspace.shared.frontmostApplication { reader.wake(f) }
             return await runner.freshSnapshot(cap: 0.6)
         }
@@ -266,24 +276,41 @@ struct LineReader {
     }
 
     /// The words stood still for a moment: start the request now. Nothing runs until they are final.
-    func pause(_ t: String) {
-        guard !running, cfg.early, specCount < 5, !t.isEmpty, spec?.words != Brain.norm(t) else { return }
-        guard t.split(separator: " ").count >= 2, instantAct(t) == nil else { return }
+    /// `last`: the key is up, so these are most probably all the words. In a long talk the early requests of the pauses are used up by then.
+    func pause(_ t: String, last: Bool = false) {
+        guard !running, cfg.early, !t.isEmpty else { return }
+        let a = instantAct(t)
+        // Only "open <app>" and nothing else: an app in front can do no harm, so it does not wait for the final words.
+        if case .app(let n)? = a, !openTried { openEarly(n); return }
+        guard specCount < 5 || last, pendingWords != Brain.norm(t) else { return }
+        guard t.split(separator: " ").count >= 2, a == nil else { return }
         specCount += 1
         begin(t)
     }
 
     static func norm(_ s: String) -> String {
-        s.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : " " }.joined().split(separator: " ").joined(separator: " ")
+        let c = Array(s.lowercased())
+        return c.indices.map { i in
+            let x = c[i]
+            if x.isLetter || x.isNumber { return String(x) }
+            // Signs that change the meaning stay: 12+5 is not 12-5, and 3.5 is not 35.
+            if "+*/×÷=%$€£@".contains(x) { return " \(x) " }
+            let next = c[(i + 1)...].first { $0 != " " }?.isNumber == true
+            if x == "-" || x == "−", next { return " - " }
+            if ".,:".contains(x), i > 0, c[i - 1].isNumber, i + 1 < c.count, c[i + 1].isNumber { return String(x) }
+            return " "
+        }.joined().split(separator: " ").joined(separator: " ")
     }
 
     /// What the English listener wrote for an Arabic sentence. It can hold a name in the right letters.
     var other: String?
 
-    func dropSpec() { spec?.cancel(); spec = nil }
+    func dropSpec() { spec?.cancel(); spec = nil; building?.cancel(); building = nil; pendingWords = "" }
 
     func instantAct(_ t: String) -> Instant.Act? {
-        cfg.instant ? Instant.match(t, apps: Set(runner.exec.appIndex.keys), bundle: runner.front?.bundleIdentifier ?? "", els: runner.snap.els) : nil
+        guard cfg.instant else { return nil }
+        let a = Instant.match(t, apps: Set(runner.exec.appIndex.keys), bundle: runner.front?.bundleIdentifier ?? "", els: runner.snap.els)
+        return a == .again && !instant.canRepeat(Instant.plain(t)) ? nil : a
     }
 
     /// The final words.
@@ -293,13 +320,13 @@ struct LineReader {
         let (ok, why) = canAct()
         guard ok else { dropSpec(); hud.show("✕ Tayyar cannot act yet", why, hideAfter: 6); return }
         runner.heard = t
+        let old = driver
         if let a = instantAct(t) {
             dropSpec()
             if a == .stop { stopAll(); return }
-            Task { await self.runInstant(a, t) }
+            driver = Task { await self.runInstant(a, t, old) }
             return
         }
-        let old = driver
         driver = Task {
             if running {                       // new words while a task runs: they steer it
                 Log.write("steer")
@@ -310,13 +337,23 @@ struct LineReader {
         }
     }
 
-    func runInstant(_ a: Instant.Act, _ t: String) async {
-        if running { driver?.cancel(); await driver?.value }
-        if let s = snapTask { runner.learn(await s.value) }
-        runner.stopped = false; runner.confirmed = nil; running = true; onRunning?(true)
-        defer { running = false; onRunning?(false) }
+    func runInstant(_ first: Instant.Act, _ t: String, _ old: Task<Void, Never>?) async {
+        if running { old?.cancel(); await old?.value }
+        var a = first
+        switch a {
+        case .scroll, .click, .again:
+            if let s = snapTask { runner.learn(await s.value) }
+            // The button must be on the screen of now.
+            if case .click = a { guard !Task.isCancelled else { return }; guard let b = instantAct(t) else { await drive(t); return }; a = b }
+        default: break                    // the others need no list of the window
+        }
+        guard !Task.isCancelled else { return }       // he pressed Stop in the meantime
+        runner.stopped = false; runner.begin(); running = true; onRunning?(true)
+        defer { running = false; onRunning?(false); opened = nil; opening = nil }
         do {
-            let said = try await instant.run(a, runner: runner)
+            var said = ""
+            if case .app(let n) = a, opened == n, let o = opening, await o.value { said = "\(runner.exec.dryRun ? n : runner.front?.localizedName ?? n) is open" }      // it opened while he talked
+            else { if Task.isCancelled { return }; said = try await instant.run(a, runner: runner) }
             let s = Date().timeIntervalSince(wordsAt)
             Log.write(String(format: "instant %@: %.0f ms after the words", String(describing: a).prefix { $0 != "(" }.description, s * 1000), detail: String(describing: a).prefix(60).description)
             notes.append("The user said \"\(t)\" and the app did it at once: \(said).")
@@ -539,7 +576,8 @@ struct LineReader {
 
     /// Runs one spoken request to its end.
     func drive(_ t: String) async {
-        runner.stopped = false; runner.confirmed = nil; running = true; taskCost = 0; onRunning?(true)
+        guard !Task.isCancelled else { return }
+        runner.stopped = false; runner.begin(); instant.last = nil; running = true; taskCost = 0; onRunning?(true)
         runner.holder.begin(); runner.ownDraft = nil
         let t0 = wordsAt
         var reply = "", how = "done"
@@ -686,6 +724,7 @@ struct LineReader {
         count(r, turn)
         if stoppedByUser || Task.isCancelled { res.error = Runner.UserStopped(); return res }
         if r.stop == "refusal" { res.error = ToolFail("Claude declined this request."); fresh(); return res }
+        if r.tools.isEmpty, text.isEmpty, r.stop == "max_tokens" { res.error = ToolFail("Claude's answer was cut off. Ask again."); return res }
         if r.tools.isEmpty { res.said = Brain.firstLines(text.isEmpty ? "Done." : text) }
         return res
     }
@@ -750,6 +789,8 @@ struct LineReader {
     static func quiet(_ l: String) -> String {
         let v = l.prefix { $0 != " " }
         // Only commands whose words are never private are logged in full.
+        // Single letters as keys can be words.
+        if v == "key", l.components(separatedBy: " ").filter({ $0.count == 1 }).count > 2 { return "key (letters)" }
         return ["click", "double", "right", "triple", "clickxy", "key", "scroll", "drag", "window", "look", "hold", "release", "wait"].contains(String(v)) ? String(l.prefix(80)) : "\(v) (\(l.count) characters)"
     }
     static func firstLines(_ s: String) -> String { String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400)) }

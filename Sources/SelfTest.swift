@@ -329,6 +329,96 @@ import AppKit
             check(said == "Right." && b.runner.exec.trace.filter { $0.hasPrefix("click") }.count == 1, "changed words: only the new plan runs: \(b.runner.exec.trace)")
             check((w.sent.last!["messages"] as! [[String: Any]]).count == 3, "the dropped request is not in the conversation")
         }
+        // 3.6: he reads the text first. The countdown comes after the writing and right before the send, once
+        do {
+            let box = el(20, "textarea", "Post text")
+            func order(_ lines: String, _ els: [El]) async -> (trace: [String], counts: Int, how: String) {
+                let w = Wire([reply(lines)]), b = brain(w, screen(els), countdown: 0.1); var how = ""; b.onDone = { _, _, _, _, h in how = h }
+                b.runner.onCountdown = { b.runner.exec.trace.append("COUNT") }
+                b.final("write a post about the launch"); await finish(b)
+                let t = b.runner.exec.trace.filter { !$0.hasPrefix("event") }
+                return (t, t.filter { $0 == "COUNT" }.count, how)
+            }
+            var r = await order("click e20\ntype \"The launch is today\"\nconfirm \"Post it\"\nkey cmd+return\nsay \"ok\"", [box])
+            check(r.trace == ["click id(20) x1", "type The launch is today", "COUNT", "key cmd+return"], "write, wait, send: \(r.trace)")
+            r = await order("confirm \"Post it\"\nclick e20\ntype \"The launch is today\"\nkey cmd+return\nsay \"ok\"", [box])
+            check(r.trace == ["click id(20) x1", "type The launch is today", "COUNT", "key cmd+return"], "a confirm that came too early waits for the text: \(r.trace)")
+            r = await order("confirm \"Post it\"\nset e20 \"The launch is today\"\nclick e21\nsay \"ok\"", [box, el(21, "button", "Post")])
+            check(r.trace == ["set e20 The launch is today", "COUNT", "click id(21) x1"], "the same with a button: \(r.trace)")
+            r = await order("type \"Omar\"\nconfirm \"Send it to Omar\"\nkey return\ntype \"I am late\"\nkey return\nsay \"ok\"", [box])
+            check(r.trace.suffix(3) == ["type I am late", "COUNT", "key return"], "new text after a countdown gets its own: \(r.trace)")
+            r = await order("type \"What is the capital of Peru\"\nkey return\nsay \"ok\"", [box]); check(r.counts == 0, "a question to an AI chat has no countdown")
+            r = await order("confirm \"Delete the file\"\nopen Notes\nsay \"ok\"", [box]); check(r.trace.first == "COUNT", "other risky steps count before anything: \(r.trace)")
+            r = await order("confirm \"Send it\"\nclick e22\nsay \"ok\"", [el(22, "button", "")]); check(r.trace == ["COUNT", "click id(22) x1"], "a send button with no name counts")
+            r = await order("type \"Hi\"\nkey cmd+return x3\nsay \"ok\"", [box]); check(r.counts == 1 && r.trace.filter { $0.contains("return") }.count == 1, "one countdown, one send: \(r.trace)")
+            for k in ["tab", "down x3", "escape", "shift+return", "cmd+a", "cmd+v", "tab tab down"] { check(Runner.onlyMoves(k), "only moves: \(k)") }
+            for k in ["return", "cmd+return", "tab return", "cmd+delete", "space", "e", "cmd+w", "ctrl+m"] { check(!Runner.onlyMoves(k), "does something: \(k)") }
+            let u = CGRect(x: 0, y: 30, width: 1600, height: 900), size = CGSize(width: 440, height: 110), low = CGPoint(x: 800, y: 850)
+            check(HUD.spot(low, size, CGRect(x: 400, y: 780, width: 800, height: 100), in: u).y < 200 && HUD.spot(low, size, CGRect(x: 400, y: 200, width: 800, height: 100), in: u) == low, "the card does not cover the text")
+        }
+        // Real buttons: the word counts at any place, also in Polish and Arabic
+        do {
+            func b(_ s: String) -> Int { switch Guard.label(s, button: true) { case .free: 0; case .countdown: 1; case .never: 2 } }
+            for t in ["Confirm and pay", "Book and pay", "Kup teraz", "Kupuję i płacę", "Zapłać", "Zamawiam i płacę", "ادفع الآن", "إتمام الشراء", "Confirm purchase"] { check(b(t) == 2, "never: \(t)") }
+            for t in ["Permanently delete", "Yes, delete", "Send this message to all participants", "Usuń", "Tak, usuń", "Wyślij", "احذف", "Complete booking"] { check(b(t) == 1, "countdown: \(t)") }
+            for t in ["Compose", "Reply all", "Next", "Settings", "Paypal", "Sender", "Undo", "OK", "Search"] { check(b(t) == 0, "free: \(t)") }
+            check(lvl("How to pay less tax") == 0 && lvl("Apple Pay explained") == 0, "a link that only mentions the word is free")
+        }
+        // A link "Post" that only opens the box to write in has no countdown. A button, and other risky links, have one
+        do {
+            func c(_ t: String, _ button: Bool, _ page: Bool) -> Bool { Guard.worst([Guard.Seen(text: t, button: button, page: page)]).isFree }
+            check(c("Post", false, true) && !c("Post", true, false) && !c("Post", false, false) && !c("Delete", false, true) && !c("Buy now", false, true), "a link that opens the box is free")
+            check(ScreenReader.opensPage(URL(string: "https://x.com/compose/post")) && !ScreenReader.opensPage(URL(string: "https://x.com/#")) && !ScreenReader.opensPage(URL(string: "https://x.com/a?do=post")) && !ScreenReader.opensPage(URL(string: "javascript:void(0)")) && !ScreenReader.opensPage(nil), "which links only open a page")
+        }
+        // Stop
+        do {
+            let b = brain(Wire([]), a), ex = b.runner.exec
+            ex.dryRun = false; ex.postTo = 1; ex.fakeShots = true; ex.trace = []; ex.testPost = { ex.trace.append("event") }
+            let job = Task { @MainActor in await ex.typeText(String(repeating: "z", count: 60)) }
+            try? await Task.sleep(nanoseconds: 35_000_000)
+            let n = ex.trace.count; ex.stopped = true; await job.value
+            check(n > 0 && ex.trace.count == n, "stop ends the typing at once: \(n), then \(ex.trace.count - n) more")
+            let c = brain(Wire([]), a); c.snapTask = Task { try? await Task.sleep(nanoseconds: 120_000_000); return a }
+            c.final("scroll down"); try? await Task.sleep(nanoseconds: 20_000_000); c.stopAll()
+            try? await Task.sleep(nanoseconds: 200_000_000); check(c.runner.exec.trace.isEmpty, "stop while the screen is read: \(c.runner.exec.trace)")
+        }
+        // Nothing old comes back
+        do {
+            let w = Wire([reply("say \"A summary.\""), reply("say \"More of it.\"", id: "t2")]), b = brain(w, a); var said = ""; b.onDone = { _, r, _, _, _ in said = r }
+            b.final("Type banana"); await finish(b); b.final("Summarize this page"); await finish(b); b.final("More"); await finish(b)
+            check(said == "More of it." && b.runner.exec.trace.filter { $0.hasPrefix("type") }.count == 1, "more goes on with the answer: \(said)")
+            b.final("Scroll down"); await finish(b); b.final("More"); await finish(b)
+            check(b.runner.exec.trace.filter { $0.hasPrefix("scroll") }.count == 2, "more scrolls again")
+            check(Brain.norm("Calculate 12+5") != Brain.norm("Calculate 12-5") && Brain.norm("3.5 km") != Brain.norm("35 km") && Brain.norm("Open it, please.") == Brain.norm("open it please") && Brain.norm("a follow-up") == Brain.norm("a follow up"), "signs count, commas do not")
+            let w2 = Wire([reply("say \"Old\""), reply("say \"New\"", id: "t2")]), c = brain(w2, a); c.onDone = { _, r, _, _, _ in said = r }
+            c.pause("read this page"); try? await Task.sleep(nanoseconds: 60_000_000); c.dropSpec(); c.snapTask = Task { b0 }
+            c.final("read this page"); await finish(c); check(said == "New" && w2.sent.count == 2, "a dropped request stays dropped: \(said)")
+            let d = brain(Wire([]), a), fresh = screen([el(9, "button", "Compose")]); d.runner.learn(a); d.snapTask = Task { fresh }; d.runner.testScreen = fresh
+            d.final("click compose"); await finish(d); check(d.runner.exec.trace.contains { $0.contains("id(9)") } && !d.runner.exec.trace.contains { $0.contains("id(1)") }, "the button of now: \(d.runner.exec.trace)")
+        }
+        // An app opens as soon as the words stand still, once, and only when that is all he asked for
+        do {
+            let w = Wire([reply("say \"ok\"")]), b = brain(w, a)
+            b.pause("open notes"); try? await Task.sleep(nanoseconds: 30_000_000)
+            check(b.runner.exec.trace == ["open notes"], "opens before the final words: \(b.runner.exec.trace)")
+            b.final("Open Notes."); await finish(b); check(b.runner.exec.trace == ["open notes"] && w.sent.isEmpty, "and only once")
+            for t in ["don't open notes and write", "how do I open notes and write", "type open notes and write", "what if I open notes and write"] { check(b.runner.exec.appNamed(in: t) == nil && b.instantAct(t) != .app("notes"), "no app for: \(t)") }
+            check(b.runner.exec.appNamed(in: "can you open notes and write a list")?.0 == "notes", "a real order still opens early")
+            let c = brain(Wire([reply("say \"ok\"")]), a); c.pause("open notes"); try? await Task.sleep(nanoseconds: 30_000_000); c.final("open notes no the calculator"); await finish(c)
+            check(c.runner.exec.trace.filter { $0 == "open notes" }.count == 1, "a correction goes to Claude")
+        }
+        // Waits
+        do {
+            func frames(_ news: Bool, _ f: (Double) -> Int) -> Double {
+                let s = Date(timeIntervalSince1970: 0); var c = Executor.Calm(news: news, start: s), t = 0.0
+                while t < 20 { let ink = f(t); if c.over((0..<2560).map { $0 < ink ? 40 : 200 }, s.addingTimeInterval(t)) { return t }; t += 0.08 }
+                return 20
+            }
+            check(abs(frames(false) { _ in 0 } - 1.2) < 0.1, "a still screen ends the first wait")
+            check(frames(true) { _ in 0 } == 20, "the second wait does not end before something comes")
+            let slow = frames(true) { t in t < 3 ? 0 : Int(min(t, 7) - 3) * 8 + Int((min(t, 7) - 3) * 12) }
+            check(slow > 7.5 && slow < 8.6, "an answer that comes word by word from 3 to 7 s: the wait ends after it: \(slow)")
+        }
         // Steering: new words while a slow reply runs
         do {
             let w = Wire([reply("key down\nkey down\nkey down\nkey down\nsay \"First.\"", chunk: 3)]); w.delay = 15_000_000

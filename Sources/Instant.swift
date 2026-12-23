@@ -101,15 +101,25 @@ import AppKit
         if let m = t.wholeMatch(of: /(?:click|press|tap|hit|select)(?: on)?(?: the)? (.+?)(?: button| link| tab)?/) {
             let n = String(m.1)
             let hits = els.filter { $0.interactive && plain($0.label) == n && !$0.state.contains("disabled") }
-            if hits.count == 1, case .free = Guard.label(hits[0].label) { return .click(hits[0].id, hits[0].label) }
+            if hits.count == 1, case .free = Guard.label(hits[0].label, button: hits[0].role == "button") { return .click(hits[0].id, hits[0].label) }
         }
         return nil
     }
 
     /// Runs the act and returns the words to show.
     func run(_ a: Act, runner: Runner) async throws -> String {
+        let said = try await act(a, runner: runner)
+        if a != .again && a != .stop { last = (a, Date()) }      // only what worked can be repeated
+        return said
+    }
+    /// "More" goes on with a scroll or the volume. It never types or opens a thing again.
+    func canRepeat(_ words: String) -> Bool {
+        guard let (l, at) = last, Date().timeIntervalSince(at) < 20 else { return false }
+        if !words.contains("more") && !words.contains("keep") || words.contains("more time") || words.contains("once more") { return true }
+        switch l { case .scroll, .volume(.some): return true; case .keys(let k, _): return k.contains("plus") || k == "cmd+-"; default: return false }
+    }
+    private func act(_ a: Act, runner: Runner) async throws -> String {
         let ex = runner.exec
-        if a != .again && a != .stop { last = (a, Date()) }
         switch a {
         case .scroll(let d, let n):
             let f = runner.snap.pid == runner.front?.processIdentifier ? runner.snap.windowFrame : .zero

@@ -28,6 +28,7 @@ struct ToolFail: Error {
 /// Pictures are in logical points (scaled to maxShotWidth), so coordinates map 1:1 or by `k`.
 @MainActor final class Executor {
     var dryRun: Bool
+    var testPost: (() -> Void)?    // self-test: counts the events, and nothing reaches an app
     var fakeShots = false          // self-test: no screen capture
     var glideMs: Double
     var stopped = false
@@ -114,6 +115,7 @@ struct ToolFail: Error {
         guard let e else { return }
         e.setIntegerValueField(.eventSourceUserData, value: MAGIC)
         if dryRun { trace.append("event \(e.type.rawValue)"); return }
+        if let testPost { testPost(); return }
         let isKey = e.type == .keyDown || e.type == .keyUp || e.type == .flagsChanged
         if let p = postTo { if isKey { e.postToPid(p) }; return }
         if !isKey { magic?.penEnabled(false) }   // never let the pen catch our clicks
@@ -234,6 +236,7 @@ struct ToolFail: Error {
         NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url.standardizedFileURL }
     }
 
+    static let notAnOrder: Set<String> = ["don", "dont", "not", "never", "without", "how", "what", "why", "when", "if", "type", "dictate", "write", "say", "ask", "tell", "called", "titled"]
     /// The app the words ask to open ("open the calculator", "switch to Chrome"), if it is installed.
     func appNamed(in speech: String) -> (String, URL)? {
         guard !appIndex.isEmpty else { return nil }
@@ -242,6 +245,8 @@ struct ToolFail: Error {
         for verb in [" open ", " launch ", " start ", " switch to ", " go to ", " bring up ", " show me ", " use "] {
             var from = t.startIndex
             while let r = t.range(of: verb, range: from..<t.endIndex) {
+                // "don't open", "how do I open" and "type open ..." ask for something else.
+                if t[..<r.lowerBound].split(separator: " ").contains(where: { Executor.notAnOrder.contains(String($0)) }) { break }
                 var rest = String(t[r.upperBound...])
                 for art in ["up ", "the ", "my ", "app "] where rest.hasPrefix(art) { rest = String(rest.dropFirst(art.count)) }
                 // The longest installed name that starts the rest of the sentence, on a word boundary.
@@ -566,10 +571,10 @@ struct ToolFail: Error {
 
     func typeText(_ t: String) async {
         if dryRun { trace.append("type \(t)") }
-        if t.count > 80 { await paste(t); return }
+        if t.count > 80 || t.contains(where: \.isNewline) { await paste(t); return }      // a typed Return could send the first line
         let us = dryRun ? true : usLayout()
         for ch in t {
-            if ch == "\n" || ch == "\r\n" { await press(KeyCombo(code: 36, label: "return")); continue }
+            if stopped || Task.isCancelled { return }
             if ch == "\t" { await press(KeyCombo(code: 48, label: "tab")); continue }
             let s = String(ch)
             if us, let (code, shift) = usKey(for: ch) {
@@ -714,21 +719,33 @@ struct ToolFail: Error {
     }
 
     /// Waits until the screen stands still: 0.6 s after the last change, or after 1.2 s when nothing changes at all. Gives the time it took.
-    func still(cap: Double) async -> Double {
+    /// `news`: only after something new came, and then 1 s after the last change.
+    func still(cap: Double, news: Bool = false) async -> Double {
         let t0 = Date()
         guard let f = try? await currentFilter() else { try? await Task.sleep(nanoseconds: UInt64(cap * 1e9)); return cap }
         let c = SCStreamConfiguration(); c.width = 256; c.height = 160; c.showsCursor = false
-        var prev: [UInt8]?, moved: Date?
+        var calm = Calm(news: news, start: t0)
         while Date().timeIntervalSince(t0) < cap, !stopped {
             if let img = try? await SCScreenshotManager.captureImage(contentFilter: f, configuration: c) {
-                let t = Executor.thumb(img), now = Date()
-                if let p = prev, !Executor.same(p, t) { moved = now }
-                prev = t
-                if let m = moved { if now.timeIntervalSince(m) >= 0.6 { break } } else if now.timeIntervalSince(t0) >= 1.2 { break }
+                if calm.over(Executor.thumb(img), Date()) { break }
             }
             try? await Task.sleep(nanoseconds: 80_000_000)
         }
         return Date().timeIntervalSince(t0)
+    }
+
+    /// Decides when a wait is over.
+    @MainActor struct Calm {
+        let news: Bool, start: Date
+        private var prev: [UInt8]?, moved: Date?
+        init(news: Bool, start: Date) { self.news = news; self.start = start }
+        mutating func over(_ t: [UInt8], _ now: Date) -> Bool {
+            if let p = prev, !Executor.same(p, t) { moved = now; prev = t }
+            // Words that appear one by one are a small change each, so with `news` they are added up.
+            if prev == nil || !news { prev = t }
+            if let m = moved { return now.timeIntervalSince(m) >= (news ? 1 : 0.6) }
+            return !news && now.timeIntervalSince(start) >= 1.2
+        }
     }
 
     /// A 64x40 grey thumbnail, to compare two frames.
