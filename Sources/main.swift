@@ -80,7 +80,7 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 3.3 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.3.1 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
@@ -400,7 +400,7 @@ if args.count > 1, args[1].hasPrefix("--") {
                 if l == "hang" { Thread.sleep(forTimeInterval: 5); continue }
 if l == "keep" { let d = b.runner.ownDraft; b.runner.kept = d; continue }
                 if l == "back" { b.runner.ownDraft = b.runner.kept; continue }
-                if l == "mine" { let t = Date(); let m = await b.runner.mineOnly(); print("only the user gets it: \(m), draft known: \(b.runner.ownDraft != nil), \(Int(Date().timeIntervalSince(t) * 1000)) ms"); continue }
+                if l == "mine" { b.runner.ownEmailTrusted = true; defer { b.runner.ownEmailTrusted = false }; let t = Date(); let m = await b.runner.mineOnly(); print("only the user gets it: \(m), draft known: \(b.runner.ownDraft != nil), \(Int(Date().timeIntervalSince(t) * 1000)) ms"); continue }
                 if l == "at" { let r = await b.runner.reader.recipients(pid: b.runner.front?.processIdentifier ?? 0); print("recipients: \(r.map { "\($0.count)" } ?? "not sure"), cursor in \(await b.runner.reader.focusName(pid: b.runner.front?.processIdentifier ?? 0))"); continue }
                 if l == "end" { b.runner.holder.letGo(nil); continue }
                 do { let t = Date(), r = try await b.runner.run(try Cmd.parse(l)); print("\(l): \(r) (\(Int(Date().timeIntervalSince(t) * 1000)) ms)") } catch { print("\(l): \((error as? ToolFail)?.msg ?? "\(error)")") }

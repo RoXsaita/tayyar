@@ -201,6 +201,12 @@ import AppKit
         for t in ["Send the note", "Save the event with Lena", "Create the event and invite Omar", "Add a guest to the event", "Delete the note", "Book the event", "Pay for the game", "Share the file", "Call Lena", "Sign in to the calendar", "Post the reminder", "Add lena@example.com to the event", "Do it", "Save", "Empty the file"] { check(!Runner.forMe(t), "countdown: \(t)") }
         for t in ["Sign in", "Log in", "Continue with Google", "Allow", "Authorize app", "Call", "تسجيل الدخول"] { check(lvl(t) == 1, "countdown before: \(t)") }
         check(Runner.account(inTitle: "Inbox (3) - dana@example.com - Gmail") == "dana@example.com" && Runner.account(inTitle: "Inbox - Gmail") == nil && Runner.account(inTitle: "a@example.com b@example.com") == nil, "the account in the title")
+        do {
+            let f = Executor.gmailFields(URL(string: "https://mail.google.com/mail/?view=cm&to=dana@example.com%09%0D&su=Hi%09there%0Ayou&body=One%09two%0D%0Athree%1B%7F")!)
+            check(f.subject == "Hi there you" && f.body == "One two\nthree" && !Executor.fullAddresses(f.to), "no keys in a link: \(f)")
+            for t in ["dana@example.com", "a.b+c@example.co.uk", "a@example.com,b@example.org"] { check(Executor.fullAddresses(t), "address: \(t)") }
+            for t in ["dana", "dana@example", "a@example.com b@example.com", "a@example.com\t", "a@example.com\n", "a@example.com,"] { check(!Executor.fullAddresses(t), "no address: \(t.debugDescription)") }
+        }
         let me = "dana@example.com"
         for c in ["dana@example.com", "Dana Weiss (example.com)", "Dana <dana@example.com>"] { check(Runner.ownChip([c], me: me) == c, "only the user: \(c)") }
         for c in [nil, [], ["dana@example.com", "Omar (example.org)"], ["Dana Weiss"], ["Omar (example.org)"], ["dana@example.com", "+1"], ["dana@example.com.evil.test"]] as [[String]?] { check(Runner.ownChip(c, me: me) == nil, "not sure: \(c ?? [])") }

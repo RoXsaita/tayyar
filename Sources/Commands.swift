@@ -253,12 +253,16 @@ enum Guard {
     /// Any other step in between that could change it ends this.
     /// `chip` is how Gmail shows that one recipient.
     var ownDraft: (at: Date, chip: String)?, kept: (at: Date, chip: String)?       // kept: only for a test
+    /// Off until the check is proven on a real Gmail page: an email to the user also gets the countdown. Only a test turns it on.
+    var ownEmailTrusted = false
     /// Checked on the page itself, right before the send: the message must still have exactly that one recipient.
     /// When anything cannot be read, the answer is no, and the countdown comes.
-    func mineOnly() async -> Bool {
+    /// `by` is the step that would send. It must send this message and not another one.
+    func mineOnly(_ by: ScreenReader.SendBy? = nil) async -> Bool {
         guard let d = ownDraft, Date().timeIntervalSince(d.at) < 120 else { return false }
         if exec.dryRun { return true }
-        let now = await reader.recipients(pid: front?.processIdentifier ?? 0)
+        guard ownEmailTrusted else { return false }
+        let now = await reader.message(pid: front?.processIdentifier ?? 0, by: by)
         if now != [d.chip] { Log.write("own email: not sure (\(now.map { "\($0.count) recipients" } ?? "not readable"))"); return false }
         return true
     }
@@ -310,12 +314,12 @@ enum Guard {
         Log.write("countdown passed")
     }
 
-    func gate(_ level: Guard.Level) async throws {
+    func gate(_ level: Guard.Level, by: ScreenReader.SendBy? = nil) async throws {
         switch level {
         case .free: return
         case .never(let what): throw ToolFail("Tayyar never pays or buys. Tell the user to press \"\(what)\" themself.")
         case .countdown(let what):
-            if Guard.kind(what) == "send", await mineOnly() { Log.write("no countdown: an email only to the user"); return }
+            if Guard.kind(what) == "send", let by, await mineOnly(by) { Log.write("no countdown: an email only to the user"); return }
             if let p = pass, Guard.sameKind(p, what) { pass = nil; return }
             try await countdown(what)
         }
@@ -347,7 +351,7 @@ enum Guard {
         let f = await reader.focus(pid: front?.processIdentifier ?? 0)
         let url = await reader.address(pid: front?.processIdentifier ?? 0)
         if Guard.chats.contains(bundle) || Guard.chatSites.contains(where: { url.contains($0) }), f == nil || f!.role == "AXTextArea" { try await gate(.countdown("Send the message")); return }
-        if let f, ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(f.role) { try await gate(Guard.label(f.label)) }
+        if let f, ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(f.role) { try await gate(Guard.label(f.label), by: .focused) }
     }
 
     // MARK: run
@@ -537,7 +541,7 @@ enum Guard {
         if Guard.kind(name) != "send" { ownDraft = nil }      // it could add a person
         defer { ownDraft = nil }
         hud.act(Step(glyph: right ? "contextualmenu.and.cursorarrow" : count == 2 ? "cursorarrow.click.2" : "cursorarrow.rays", verb: right ? "Right-click" : count == 2 ? "Double-click" : "Click", object: String(name.prefix(44))), heard: heard)
-        if exec.dryRun { try await gate(Guard.worst(right ? [] : labels)); exec.trace.append("click \(t) x\(count)\(right ? " right" : "")"); lastWasClick = true; return "OK" }
+        if exec.dryRun { try await gate(Guard.worst(right ? [] : labels), by: .point(.zero)); exec.trace.append("click \(t) x\(count)\(right ? " right" : "")"); lastWasClick = true; return "OK" }
         var p = try await place(t)
         var aim: CGRect?
         if case .id(let i) = t {
@@ -546,7 +550,7 @@ enum Guard {
             let sees = await reader.hits(e.ax, at: p)
             if !exec.screen.contains(p) || !sees {
                 // Something covers it, or it is off the screen: press it through accessibility.
-                if !right { try await gate(Guard.worst(labels)) }
+                if !right { try await gate(Guard.worst(labels), by: .press(e.ax)) }
                 if count == 1, !right, await reader.press(e.ax) { owed = .quick; lastWasClick = true; return "OK" }
                 guard exec.screen.contains(p) else { throw ToolFail("e\(i) is off the screen and cannot be pressed.") }
             }
@@ -554,7 +558,7 @@ enum Guard {
             if e.role == "row", e.frame.width > 500, let f = await reader.locate(e, window: snap.windowFrame) { p.x = f.minX + min(f.width * 0.45, 420) }
         }
         // The safety check looks at what is really at this place now, also for plain points, rows and texts.
-        if !right { try await gate(Guard.worst(labels + (await reader.labels(at: p)))) }
+        if !right { try await gate(Guard.worst(labels + (await reader.labels(at: p))), by: .point(p)) }
         exec.magic?.target = aim
         await exec.click(at: p, button: right ? .right : .left, count: count, flags: [])
         owed = .quick; lastWasClick = true
@@ -672,7 +676,7 @@ enum Guard {
             throw ToolFail("Unknown key \(k). Use names like cmd+t, return, tab, escape, up; several keys go in one line with spaces.")
         }
         let bundle = front?.bundleIdentifier ?? ""
-        if combos.contains(where: isRiskyCombo) { try await gate(.countdown("Press \(prettyKeys(t))")) }
+        if combos.contains(where: isRiskyCombo) { try await gate(.countdown("Press \(prettyKeys(t))"), by: combos.count == 1 && n == 1 ? .shortcut : nil) }
         // Return, and what a terminal takes as Return or as a paste that can hold one.
         let enter = combos.contains { [36, 76].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskCommand) && !$0.flags.contains(.maskShift) }
         let spaceKey = combos.contains { $0.code == 49 && $0.flags.isEmpty }

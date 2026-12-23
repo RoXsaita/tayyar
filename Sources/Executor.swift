@@ -387,7 +387,7 @@ struct ToolFail: Error {
             throw ToolFail("Gmail opened a new message window, but it lost the focus. Nothing is filled in. Look at the screen and fill in the fields.")
         }
         // Only a full address is typed: with a bare name, Gmail's suggestion list could put in the wrong person.
-        let fullAddress = f.to.contains("@") && !f.to.contains(" ")
+        let fullAddress = Executor.fullAddresses(f.to)
         // The comma makes Gmail take the address as it is typed. Tab alone picks a suggestion and stays in the To field.
         if fullAddress { await typeText(f.to + ","); try? await Task.sleep(nanoseconds: 200_000_000) }
         /// Tab until the cursor is in the right field: at most `n` times. Nothing is typed into a wrong field.
@@ -406,7 +406,8 @@ struct ToolFail: Error {
         try await go(to: "AXTextField", "Subject", 4)
         if !f.subject.isEmpty { await typeText(f.subject); try? await Task.sleep(nanoseconds: 100_000_000) }
         try await go(to: "AXTextArea", "", 1)
-        if !f.body.isEmpty { await typeText(f.body) }
+        // Text with several lines is pasted, so it never presses Return.
+        if f.body.contains("\n") { await paste(f.body) } else if !f.body.isEmpty { await typeText(f.body) }
         try? await Task.sleep(nanoseconds: 300_000_000)
         Log.write(String(format: "open_url: Gmail draft typed into the new message window after %.2fs", Date().timeIntervalSince(t0)))
         if f.hasCopies {
@@ -428,14 +429,28 @@ struct ToolFail: Error {
         for item in URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQueryItems ?? [] {
             let v = (item.value ?? "").replacingOccurrences(of: "+", with: "%20").removingPercentEncoding ?? ""
             switch item.name.lowercased() {
-            case "to": f.to = v.replacingOccurrences(of: "\n", with: " ")
-            case "su", "subject": f.subject = v.replacingOccurrences(of: "\n", with: " ")
-            case "body": f.body = v
+            case "to": f.to = plain(v)
+            case "su", "subject": f.subject = plain(v)
+            case "body": f.body = plain(v, lines: true)
             case "cc", "bcc": if !v.isEmpty { f.hasCopies = true }
             default: break
             }
         }
         return f
+    }
+
+    /// Text from a link, without anything that would act as a key: a Tab could move to Send, and a Return could press it.
+    static func plain(_ t: String, lines: Bool = false) -> String {
+        let s = t.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").replacingOccurrences(of: "\u{2028}", with: "\n").replacingOccurrences(of: "\u{2029}", with: "\n")
+        return String(String.UnicodeScalarView(s.unicodeScalars.compactMap { u in
+            if u == "\n" { return lines ? u : " " }
+            if u == "\t" { return " " }
+            return u.properties.generalCategory == .control ? nil : u
+        }))
+    }
+    /// One full address, or several with commas between them.
+    static func fullAddresses(_ t: String) -> Bool {
+        t.wholeMatch(of: /[A-Za-z0-9._%+'\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+([,;][A-Za-z0-9._%+'\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+)*/) != nil
     }
 
     /// The role of the element that has the keyboard focus in this app.

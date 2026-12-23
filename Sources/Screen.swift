@@ -579,7 +579,12 @@ final class ScreenReader {
 
     /// The people in the one open Gmail message of the front window, as Gmail shows them: one text for each chip, from To, Cc and Bcc.
     /// Nil when there is no such message, more than one, a half-typed name, or a part that cannot be read.
-    func recipients(pid: pid_t) async -> [String]? {
+    func recipients(pid: pid_t) async -> [String]? { await message(pid: pid, by: nil) }
+
+    /// How a message would be sent now: with a press on this element, a click at this point, or cmd+return.
+    enum SendBy { case press(AXUIElement), point(CGPoint), focused, shortcut }
+    /// The people in the message, and nil also when `by` would not send this message.
+    func message(pid: pid_t, by: SendBy?) async -> [String]? {
         await onQueue {
             let ax = AXUIElementCreateApplication(pid), end = Date().addingTimeInterval(2.5)
             AXUIElementSetMessagingTimeout(ax, 0.4)
@@ -596,11 +601,11 @@ final class ScreenReader {
             guard found.count == 1 else { return nil }
             // The smallest part that holds the Subject field and the Send button is the message.
             for box in found[0].reversed() {
-                var chips: [String] = [], typed = false, unread = false, subject = false, send = false
+                var chips: [String] = [], typed = false, unread = false, subject = false, send: [AXUIElement] = []
                 func walk(_ el: AXUIElement) {
                     guard Date() < end, let n = ScreenReader.node(el) else { unread = true; return }
                     if n.role == "AXTextField", n.title == "Subject" || n.desc == "Subject" { subject = true; return }
-                    if n.role == "AXButton", n.title.hasPrefix("Send") || n.desc.hasPrefix("Send") { send = true }
+                    if n.role == "AXButton", n.title.hasPrefix("Send") || n.desc.hasPrefix("Send") { send.append(el) }
                     if !subject {
                         if n.role == "AXLink" { return }                              // the names of the rows
                         if n.role == "AXComboBox", !n.valueText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { typed = true }
@@ -613,9 +618,29 @@ final class ScreenReader {
                     n.kids.forEach(walk)
                 }
                 walk(box)
-                if subject && send { return typed || unread ? nil : chips }
+                if subject && !send.isEmpty {
+                    guard !typed, !unread, send.count == 1 else { return nil }
+                    return by == nil || ScreenReader.sends(by!, ax: ax, box: box, button: send[0]) ? chips : nil
+                }
             }
             return nil
+        }
+    }
+
+    private static func sends(_ by: SendBy, ax: AXUIElement, box: AXUIElement, button: AXUIElement) -> Bool {
+        func inside(_ el: AXUIElement?, _ goal: AXUIElement, _ n: Int) -> Bool {
+            var a = el
+            for _ in 0..<n { guard let x = a else { return false }; if CFEqual(x, goal) { return true }; a = element(x, kAXParentAttribute as String) }
+            return false
+        }
+        switch by {
+        case .press(let el): return CFEqual(el, button)
+        case .point(let p):
+            var top: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &top) == .success else { return false }
+            return inside(top, button, 8)
+        case .focused: return inside(element(ax, kAXFocusedUIElementAttribute as String), button, 1)
+        case .shortcut: return inside(element(ax, kAXFocusedUIElementAttribute as String), box, 40)
         }
     }
 

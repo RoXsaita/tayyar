@@ -149,7 +149,8 @@ import Carbon
         if secure() { letGo("a password field is open"); return }
         if now.timeIntervalSince(touched) > Holder.idleLimit { letGo("no new command came for \(Int(Holder.idleLimit)) seconds"); return }
         if keys.contains(where: { now.timeIntervalSince($0.since) > Holder.keyLimit }) { letGo("a key was down for \(Int(Holder.keyLimit)) seconds, which is the limit"); return }
-        if now >= nextRepeat, let k = keys.last(where: { $0.flag.isEmpty }) { send(k.code, down: true, again: true); nextRepeat = now.addingTimeInterval(Holder.repeatEvery) }
+        // Space does not repeat: the focus can move while it is down, and each repeat could press another button.
+        if now >= nextRepeat, let k = keys.last(where: { $0.flag.isEmpty }), k.code != 49 { send(k.code, down: true, again: true); nextRepeat = now.addingTimeInterval(Holder.repeatEvery) }
         if now.timeIntervalSince(beat) > 0.4 { tell() }
     }
 
