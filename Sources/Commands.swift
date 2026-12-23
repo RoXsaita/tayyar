@@ -194,6 +194,7 @@ enum Guard {
     var countdownSeconds = 3.0
     var countdownActive = false, countdownStopped = false
     var onCountdown: (() -> Void)?                // tests
+    var testFocus: (() -> ScreenReader.Focus?)?   // tests
     var heard = ""
     private var owed: Wait = .none
     var lastWasClick = false
@@ -405,6 +406,11 @@ enum Guard {
         try await gatePassword()
         // Text with more than one line is pasted, so a new line sends nothing. Only a terminal runs it.
         if t.contains(where: \.isNewline), Guard.terminals.contains(front?.bundleIdentifier ?? ""), !exec.dryRun { try await gate(.countdown("Run in Terminal")) }
+        if t.contains(" ") { try await gateButton(await focused()) }      // a space presses the button that has the focus
+    }
+    private func focused() async -> ScreenReader.Focus? { exec.dryRun ? testFocus?() : await reader.focus(pid: front?.processIdentifier ?? 0) }
+    private func gateButton(_ f: ScreenReader.Focus?) async throws {
+        if let f, ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(f.role) { try await gate(Guard.label(f.label, button: f.role != "AXLink"), by: .focused) }
     }
 
     /// Return runs a command in a terminal, sends a message in a chat, and presses the button that has the focus.
@@ -415,7 +421,7 @@ enum Guard {
         let f = await reader.focus(pid: front?.processIdentifier ?? 0)
         let url = await reader.address(pid: front?.processIdentifier ?? 0)
         if Guard.chats.contains(bundle) || Guard.chatSites.contains(where: { url.contains($0) }), f == nil || f!.role == "AXTextArea" { try await gate(.countdown("Send the message")); return }
-        if let f, ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(f.role) { try await gate(Guard.label(f.label, button: f.role != "AXLink"), by: .focused) }
+        try await gateButton(f)
     }
 
     // MARK: run
@@ -462,6 +468,18 @@ enum Guard {
         case .click(let t, let count, let right): return try await click(t, count, right)
         case .set(let i, let text): return try await set(i, text)
         case .type(let t):
+            // A tab goes to the next thing, which can be a button, so each part is checked where it lands. Long text is pasted in one go.
+            let parts = t.count <= 80 && !t.contains(where: \.isNewline) ? t.components(separatedBy: "\t") : [t]
+            if parts.count > 1 {
+                hud.act(Step(glyph: "keyboard.fill", verb: "Type", detail: String(t.prefix(90)))); wrote = true
+                for (i, part) in parts.enumerated() {
+                    if i > 0 { await exec.press(parseCombo("tab")!); if !exec.dryRun { try? await Task.sleep(nanoseconds: 80_000_000) } }
+                    if stopped { throw UserStopped() }
+                    if !part.isEmpty { try await gateTyping(part); await exec.typeText(part) }
+                    if stopped { throw UserStopped() }
+                }
+                owed = .quick; return "OK"
+            }
             try await gateTyping(t)
             let text = Executor.calcFix(t, frontBundle: front?.bundleIdentifier)
             hud.act(Step(glyph: "keyboard.fill", verb: "Type", detail: String(text.prefix(90))))
@@ -679,7 +697,7 @@ enum Guard {
         if stopped { throw UserStopped() }
         wrote = true
         await exec.press(parseCombo("cmd+a")!)
-        if text.isEmpty { await exec.press(parseCombo("backspace")!) } else { exec.magic?.type(text); await exec.typeText(text) }
+        if text.isEmpty { await exec.press(parseCombo("backspace")!) } else { exec.magic?.type(text); if text.contains("\t") { await exec.paste(text) } else { await exec.typeText(text) } }      // a typed tab would leave the field
         if stopped { throw UserStopped() }
         owed = .quick
         return "OK"

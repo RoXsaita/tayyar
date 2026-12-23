@@ -374,6 +374,19 @@ import AppKit
             if case .never = Guard.worst([Guard.Seen(text: "Pay and send", button: false, page: true)]) {} else { check(false, "a pay link stays blocked") }
             check(ScreenReader.opensPage(URL(string: "https://x.com/compose/post")) && !ScreenReader.opensPage(URL(string: "https://x.com/#")) && !ScreenReader.opensPage(URL(string: "https://x.com/a?do=post")) && !ScreenReader.opensPage(URL(string: "javascript:void(0)")) && !ScreenReader.opensPage(nil), "which links only open a page")
         }
+        // A space presses the button that has the focus, also after a tab
+        do {
+            func press(_ line: String, _ label: String, afterTab: Bool) async -> [String] {
+                let b = brain(Wire([reply(line + "\nsay \"ok\"")]), a, countdown: 0.1), ex = b.runner.exec
+                b.runner.onCountdown = { ex.trace.append("COUNT") }
+                b.runner.testFocus = { afterTab && !ex.trace.contains { $0.contains("tab") || $0.hasPrefix("event") } ? .init(role: "AXTextField") : .init(role: "AXButton", label: label) }
+                b.final("fill in the form"); await finish(b); return ex.trace.filter { !$0.hasPrefix("event") }
+            }
+            var t = await press("type \"a b\"", "Post", afterTab: false); check(t.first == "COUNT", "a space on a Post button counts: \(t)")
+            t = await press("type \"hi\\t there\"", "Post", afterTab: true); check(t.contains("COUNT") && t.firstIndex(of: "COUNT")! > t.firstIndex(of: "type hi")!, "and after a tab: \(t)")
+            t = await press("type \"a b\"", "Buy now", afterTab: false); check(!t.contains { $0.hasPrefix("type") }, "a space never pays: \(t)")
+            t = await press("type \"a b\"", "Bold", afterTab: false); check(t == ["type a b"], "other buttons are free: \(t)")
+        }
         // Stop
         do {
             let b = brain(Wire([]), a), ex = b.runner.exec
