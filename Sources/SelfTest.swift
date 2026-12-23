@@ -37,7 +37,10 @@ import AppKit
     }
 
     /// A brain in dry run whose replies come from `replies`; it records each request body.
-    final class Wire { var replies: [[String]]; var sent: [[String: Any]] = []; var delay: UInt64 = 0; var fail: [APIError] = []; init(_ r: [[String]]) { replies = r } }
+    final class Wire { var replies: [[String]]; var sent: [[String: Any]] = []; var delay: UInt64 = 0; var fail: [APIError] = []
+        /// The made-up Claude is as strict as the real one, breaks the line after so many events of a request, or answers a request with an error.
+        var strict = false, refused: [String] = [], cut: [Int: Int] = [:], errorAt: [Int: APIError] = [:], prefix: [String: Data] = [:]
+        init(_ r: [[String]]) { replies = r } }
     static func brain(_ wire: Wire, _ snap: Snapshot, countdown: Double = 0.15) -> Brain {
         var c = Config(); c.dryRun = true; c.countdownSeconds = countdown
         let b = makeBrain(c, headless: true)
@@ -47,11 +50,40 @@ import AppKit
         b.transport = { d in
             wire.sent.append(try JSONSerialization.jsonObject(with: d) as! [String: Any])
             if !wire.fail.isEmpty { throw wire.fail.removeFirst() }
-            let r = wire.replies.isEmpty ? reply("say \"end\"") : wire.replies.removeFirst()
-            let wait = wire.delay
+            let n = wire.sent.count - 1, msgs = wire.sent[n]["messages"] as! [[String: Any]]
+            if let e = wire.errorAt[n] { throw e }
+            if wire.strict, let why = refusal(msgs, wire.prefix) { wire.refused.append(why); throw APIError(status: 400, msg: why) }
+            let r = wire.replies.isEmpty ? reply("say \"end\"", id: "auto\(n)") : wire.replies.removeFirst()
+            for l in r { if let g = l.firstMatch(of: /"id":"([^"]+)"/) { wire.prefix[String(g.1)] = flat(msgs) } }
+            let wait = wire.delay, cut = wire.cut[n]
+            if let cut { return AsyncThrowingStream { c in Task { for l in r.prefix(cut) { if wait > 0 { try? await Task.sleep(nanoseconds: wait) }; c.yield(l) }; c.finish(throwing: URLError(.networkConnectionLost)) } } }
             return AsyncThrowingStream { c in Task { for l in r { if wait > 0 { try? await Task.sleep(nanoseconds: wait) }; c.yield(l) }; c.finish() } }
         }
         return b
+    }
+    static func flat(_ m: [[String: Any]]) -> Data { (try? JSONSerialization.data(withJSONObject: m, options: .sortedKeys)) ?? Data() }
+    /// The rules of the real API: every tool use gets its result in the next message, once and first; nothing is empty; the past is never changed.
+    static func refusal(_ m: [[String: Any]], _ prefix: [String: Data]) -> String? {
+        guard m.last?["role"] as? String == "user", m.first?["role"] as? String == "user" else { return "the first and the last message must be from the user" }
+        var open: Set<String> = []
+        for (i, x) in m.enumerated() {
+            let c = x["content"] as? [[String: Any]] ?? []
+            if c.isEmpty { return "message \(i) is empty" }
+            if x["role"] as? String == "assistant" {
+                if !open.isEmpty { return "a tool use has no result" }
+                open = Set(c.filter { $0["type"] as? String == "tool_use" }.compactMap { $0["id"] as? String })
+                if let id = open.first, let p = prefix[id], p != flat(Array(m[..<i])) { return "the past was changed before message \(i)" }
+            } else {
+                var text = false
+                for b in c {
+                    if b["type"] as? String == "tool_result" {
+                        guard let id = b["tool_use_id"] as? String, open.remove(id) != nil, !text else { return "a result without its tool use in message \(i)" }
+                    } else { text = true }
+                }
+                if !open.isEmpty { return "a tool use has no result before message \(i)" }
+            }
+        }
+        return nil
     }
     static func finish(_ b: Brain) async { try? await Task.sleep(nanoseconds: 20_000_000); await b.driver?.value; while b.running { try? await Task.sleep(nanoseconds: 10_000_000) } }
 
@@ -325,6 +357,60 @@ import AppKit
             b.snapTask = Task { a }
             b.final("and now this one"); await finish(b)
             check(said == "New start." && (w.sent.last!["messages"] as! [[String: Any]]).count == 1, "a refused conversation starts again: \(said)")
+        }
+        // A stop, a lost connection or an error in the middle never spoils the next request
+        do {
+            func next(_ w: Wire, _ b: Brain) async -> (said: String, tries: Int, how: String) {
+                var said = "", how = ""; b.onDone = { _, r, _, _, h in said = r; how = h }
+                let n = w.sent.count; w.delay = 0; w.cut = [:]; w.errorAt = [:]; w.replies = [reply("say \"Again.\"", id: "n\(n)"), reply("say \"Third.\"", id: "m\(n)")]
+                b.snapTask = Task { a }; b.final("now go to the inbox please"); await finish(b)
+                let tries = w.sent.count - n
+                b.snapTask = Task { a }; b.final("and what is there now"); await finish(b)
+                return (said, w.refused.isEmpty ? tries : 100 + w.refused.count, how)
+            }
+            func two() -> [[String]] { [reply("key down\nkey down", chunk: 9, id: "a1"), reply("key up\nsay \"Done.\"", chunk: 9, id: "a2")] }
+            var bad: [String] = []
+            // The line breaks after k events of the first or the second request
+            for q in 0...1 { for k in [0, 1, 4, 5, 6, 8, 9] {
+                let w = Wire(two()); w.strict = true; w.cut[q] = k
+                if k == 0 { w.cut = [:]; w.errorAt[q] = APIError(status: 403, msg: "x") }
+                let b = brain(w, a); b.final("go down and up in the list"); await finish(b)
+                let r = await next(w, b); if r.said != "Third." || r.tries != 1 { bad.append("request \(q) after \(k): \(r) \(w.refused.first ?? "")") }
+            } }
+            check(bad.isEmpty, "a lost connection: \(bad.count) of 14 bad, first \(bad.first ?? "")"); bad = []
+            // A stop at many moments
+            for ms in stride(from: 5, through: 185, by: 9) {
+                let w = Wire(two()); w.strict = true; w.delay = 8_000_000
+                let b = brain(w, a); b.final("go down and up in the list"); try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
+                b.stopAll(); await finish(b)
+                let r = await next(w, b); if r.said != "Third." || r.tries != 1 { bad.append("stop after \(ms) ms: \(r) \(w.refused.first ?? "")") }
+            }
+            check(bad.isEmpty, "a stop: \(bad.count) of 21 bad, first \(bad.first ?? "")")
+            do {        // too many steps
+                let w = Wire(two()); w.strict = true; let b = brain(w, a); b.maxRounds = 1
+                b.final("go down and up in the list"); await finish(b); b.maxRounds = 24
+                let r = await next(w, b); check(r.said == "Third." && r.tries == 1, "after too many steps: \(r) \(w.refused)")
+            }
+            do {        // the conversation is refused in the middle of a task: nothing is done twice
+                let w = Wire(two()); w.strict = true; w.errorAt[1] = APIError(status: 400, msg: "messages.3: bad"); var said = ""
+                let b = brain(w, a); b.onDone = { _, r, _, _, _ in said = r }; b.final("go down and up in the list"); await finish(b)
+                check(w.sent.count == 2 && !said.contains("messages") && said.contains("already done"), "a refusal in the middle: \(w.sent.count) \(said)")
+                let r = await next(w, b); check(r.said == "Third." && r.tries == 1, "after a refusal in the middle: \(r) \(w.refused)")
+            }
+            do {        // refused before anything was done: one new start, with the whole screen
+                let w = Wire([reply("key down\nsay \"One.\"", id: "a1")]); w.strict = true; w.errorAt[1] = APIError(status: 400, msg: "bad")
+                let b = brain(w, a); b.final("go down in the list"); await finish(b)
+                w.replies = [reply("say \"Two.\"", id: "a2")]; b.snapTask = Task { a }; b.final("what is on the screen"); await finish(b)
+                let m = w.sent.last!["messages"] as! [[String: Any]]
+                check(w.sent.count == 3 && m.count == 1 && "\(m)".contains(a.els[0].label) && !"\(m)".contains("tool_result"), "a new start has the whole screen: \(w.sent.count) \(m.count)")
+                let r = await next(w, b); check(r.said == "Third." && r.tries == 1, "after a new start: \(r) \(w.refused)")
+            }
+            do {        // no credit: not asked again
+                let w = Wire([reply("say \"One.\"", id: "a1")]); w.strict = true; w.errorAt[1] = APIError(status: 400, msg: "Your credit balance is too low"); var said = ""
+                let b = brain(w, a); b.final("say one to me"); await finish(b)
+                b.onDone = { _, r, _, _, _ in said = r }; b.snapTask = Task { a }; b.final("say two to me"); await finish(b)
+                check(w.sent.count == 2 && said.contains("credit"), "no credit: \(w.sent.count) \(said)")
+            }
         }
         // Text only
         do {

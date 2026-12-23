@@ -8,7 +8,9 @@ final class Turn {
     enum Event { case line(Int, String), text(String), end(Result) }
     struct Result { var content: [[String: Any]] = []; var tools: [String] = []; var stop = ""; var usage: [String: Any] = [:]; var error: Error? }
     let words: String
-    let user: [[String: Any]]              // the new user message
+    var user: [[String: Any]]              // the new user message
+    /// The same message for a new conversation. Only the first message of a request has it, because later ones carry results of steps.
+    var again: (() async -> [[String: Any]])?
     let snap: Snapshot
     let events: AsyncStream<Event>
     let out: AsyncStream<Event>.Continuation
@@ -316,7 +318,9 @@ struct LineReader {
             let snap: Snapshot
             if let st { snap = await st.value } else { snap = await reader.snapshot() }
             guard !Task.isCancelled else { return nil }
+            let (told, app) = (notes, opened)
             let turn = Turn(words: words, user: await compose(t, snap), snap: snap)
+            turn.again = { [weak self] in await self?.compose(t, snap, notes: told, opened: app) ?? [] }
             guard !Task.isCancelled else { return nil }
             start(turn)
             spec = turn
@@ -332,7 +336,8 @@ struct LineReader {
         runner.forget()
     }
 
-    func compose(_ t: String, _ snap: Snapshot) async -> [[String: Any]] {
+    func compose(_ t: String, _ snap: Snapshot) async -> [[String: Any]] { await compose(t, snap, notes: notes, opened: opened) }
+    func compose(_ t: String, _ snap: Snapshot, notes: [String], opened: String?) async -> [[String: Any]] {
         var parts = owed
         var s = ""
         if messages.isEmpty {
@@ -369,7 +374,7 @@ struct LineReader {
 
     func start(_ turn: Turn) {
         let data: Data
-        do { data = try JSONSerialization.data(withJSONObject: body(turn.user)) } catch { return }
+        do { data = try JSONSerialization.data(withJSONObject: body(turn.user)) } catch { var r = Turn.Result(); r.error = error; turn.out.yield(.end(r)); turn.out.finish(); return }
         turn.task = Task { [weak self] in await self?.stream(turn, data) }
     }
 
@@ -411,7 +416,7 @@ struct LineReader {
 
     /// Sends the request and turns the stream into lines. Retries only while nothing has arrived.
     func stream(_ turn: Turn, _ first: Data) async {
-        var data = first
+        var data = first, renewed = false
         for attempt in 0..<4 {
             var got = false
             do {
@@ -424,11 +429,13 @@ struct LineReader {
                 let st = (error as? APIError)?.status ?? -1
                 Log.write("request failed (\(st)): \((error as? APIError)?.msg.prefix(200).description ?? error.localizedDescription)")
                 let again = !got && attempt < 3 && (st == 401 || st == 429 || st >= 500 || st == -1)
-                if st == 400, !got, attempt == 0, !messages.isEmpty {
-                    // The old conversation is not usable any more: ask again in a new one, with only the text of this message.
-                    let text = turn.user.filter { $0["type"] as? String != "tool_result" }
+                if Brain.spoiled(error), !got, !renewed, !messages.isEmpty, let again = turn.again {
+                    // The old conversation is not usable any more, and nothing was done yet: ask once more, in a new one.
+                    renewed = true
                     fresh()
-                    if let d = try? JSONSerialization.data(withJSONObject: body(text)) { data = d; continue }
+                    turn.user = await again()
+                    if Task.isCancelled { turn.out.finish(); return }
+                    if let d = try? JSONSerialization.data(withJSONObject: body(turn.user)) { data = d; continue }
                 }
                 guard again else {
                     var r = Turn.Result(); r.error = error
@@ -493,6 +500,7 @@ struct LineReader {
             }
         }
         guard got else { throw APIError(status: -1, msg: "The answer was empty.") }
+        guard !r.stop.isEmpty else { throw URLError(.networkConnectionLost) }        // it ended in the middle
         r.content = order.compactMap { blocks[$0] }.filter { !($0["type"] as? String == "text" && ($0["text"] as? String ?? "").isEmpty) }
         return r
     }
@@ -517,8 +525,10 @@ struct LineReader {
         spec = nil; building = nil; pendingWords = ""
         hud.show("◆ Thinking", t)
         var rounds = 0, checked = false
-        while let now = turn, rounds < (runner.holder.used ? max(maxRounds, 60) : maxRounds) {
+        if turn == nil { how = "stopped" }
+        while let now = turn {
             rounds += 1
+            let last = rounds >= (runner.holder.used ? max(maxRounds, 60) : maxRounds)
             let r = await runLines(now, words: t)
             if let e = r.error {
                 if e is Runner.UserStopped || e is CancellationError { how = "stopped"; break }
@@ -527,7 +537,7 @@ struct LineReader {
             if let q = r.ask { reply = q; how = "ask"; break }
             // A click that changed nothing is not a success, whatever the model said. Look once more.
             if let s = r.said {
-                if r.clickedLast, !checked, !runner.exec.dryRun {
+                if r.clickedLast, !checked, !last, !runner.exec.dryRun {
                     let n = await runner.freshSnapshot(cap: 0.7)
                     if n.signature == now.snap.signature, rounds == 1 || shown?.signature == n.signature {
                         checked = true
@@ -540,6 +550,7 @@ struct LineReader {
                 }
                 reply = s; break
             }
+            if last { break }                       // the results stay and go out with the next request
             if runner.holder.used {                 // a game: a picture of this moment, and no wait for a still screen
                 async let pic = try? await runner.exec.glance()
                 let n = await runner.quickSnapshot()
@@ -560,7 +571,7 @@ struct LineReader {
         Log.write(String(format: "task %@ in %.1fs after the words, %d round(s), $%.4f", how, secs, rounds, taskCost))
         if how == "stopped" {
             if !Task.isCancelled { hud.show("■ Stopped", t, hideAfter: 2) }
-            notes.append("The user stopped the last task before it was finished.")
+            notes.append("The user stopped the last task before it was finished." + (runner.stopped ? " Do not go on with it unless the user asks." : ""))
         } else {
             let secsShown = max(2.5, min(14, Double(reply.count) / 14))
             hud.show((how == "failed" ? "✕ " : how == "ask" ? "? " : "✓ ") + reply, t, hideAfter: how == "ask" ? nil : secsShown)
@@ -613,9 +624,17 @@ struct LineReader {
         guard let r = ended else {        // cancelled in the middle: the unfinished reply is not kept
             if !log.isEmpty { notes.append("An earlier request was interrupted. Done so far: " + log.values.flatMap { $0 }.joined(separator: "; ")) }
             messages.append(["role": "user", "content": turn.user]); owed = []
+            turn.cancel()                 // an old request must not go on and change the conversation
             res.error = CancellationError(); return res
         }
-        if let e = r.error { res.error = e; return res }
+        if let e = r.error {
+            let done = log.values.flatMap { $0 }, before = !turn.user.allSatisfy { $0["type"] as? String != "tool_result" } && turn.words.isEmpty
+            let some = before || !done.isEmpty
+            if Brain.spoiled(e) { fresh() }      // Claude does not take this conversation, so the next request starts a new one
+            else { messages.append(["role": "user", "content": turn.user]); owed = [] }        // the results of earlier steps must be in it
+            notes.append("The last request failed before it was finished, and the user knows it. Do not go on with it unless the user asks." + (done.isEmpty ? "" : " Done before it failed: " + done.joined(separator: "; ")))
+            res.error = ToolFail(Brain.explain(e) + (some ? " Some steps were already done, so look before you ask again." : "")); return res
+        }
         messages.append(["role": "user", "content": turn.user])
         messages.append(["role": "assistant", "content": r.content.isEmpty ? [["type": "text", "text": "…"]] : r.content])
         owed = r.tools.enumerated().map { i, id in
@@ -660,17 +679,29 @@ struct LineReader {
         Log.write(String(format: "round %.2fs first byte %.2f first line %.2f stop=%@ in=%.0f cached=%.0f new=%.0f out=%.0f $%.4f list=%d els %d ms", Date().timeIntervalSince(turn.t0), turn.firstByte ?? 0, turn.firstLine ?? 0, r.stop, i, cr, cw, o, c, turn.snap.els.count, turn.snap.ms))
     }
 
+    /// Claude refuses the conversation itself. No credit has the same number, but there the conversation is fine.
+    static func spoiled(_ e: Error) -> Bool { (e as? APIError).map { ($0.status == 400 || $0.status == 413) && !$0.msg.contains("credit") } ?? false }
+
     static func explain(_ e: Error) -> String {
+        if spoiled(e) { return "Claude could not read our conversation any more. The next request starts a new one." }
         if let f = e as? ToolFail { return f.msg }
         if let a = e as? APIError {
             switch a.status {
             case 401: return "Not signed in to the Claude API. Run ant auth login in Terminal."
             case 429: return "Claude is at its limit now. Try again in a minute."
             case 500...: return "Claude is busy now. Try again."
+            case ...0: return "The connection to Claude was lost."
             default: return a.msg.contains("credit") ? "The API credit is used up." : "Claude did not answer: \(a.msg.prefix(90))"
             }
         }
-        return (e as? URLError) != nil ? "No internet connection." : e.localizedDescription
+        if let u = e as? URLError {
+            switch u.code {
+            case .notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .dataNotAllowed: return "No internet connection."
+            case .timedOut: return "Claude did not answer in time."
+            default: return "The connection to Claude was lost."
+            }
+        }
+        return e.localizedDescription
     }
 
     static func short(_ l: String) -> String { l.count > 70 ? String(l.prefix(70)) + "…" : l }
