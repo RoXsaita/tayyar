@@ -160,6 +160,11 @@ final class Listener {
     }
 
     /// Test: a sound file at real speed, through the same engine. Prints the words with times.
+    static func languages(_ all: [String]) async -> String {
+        var out: [String] = []
+        for l in all { out.append("\(l): \(await AssetInventory.status(forModules: [Session(Locale(identifier: l)).transcriber]))") }
+        return out.joined(separator: "\n")
+    }
     static func transcribeFile(_ path: String, locale: String, words: [String] = []) async -> String {
         do {
             let s = Session(Locale(identifier: locale))

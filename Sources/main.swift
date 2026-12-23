@@ -60,6 +60,7 @@ import SwiftUI
         hotkey.onUp = { [weak self] in self?.hotUp() }
         hotkey.onType = { [weak self] in self?.typeInstead() }
         let hk = hotkey.register()
+        typeBox.warm()
         typeBox.onSubmit = { [weak self] t in self?.typed(t) }
         typeBox.past = { [weak self] in var seen = Set<String>(); return (self?.model.history ?? []).map(\.words).filter { seen.insert($0).inserted } }
         esc.talk = TalkKey(cfg.talkKey) ?? TalkKey("right-option")!
@@ -180,10 +181,13 @@ import SwiftUI
         guard listening, !brain.running, !secure else { return }
         hud.canType = true; if lastText.isEmpty { hud.listen("") }
         firstKey.arm { [weak self] c in
-            guard let self, self.listening else { return }
+            guard let self else { return }
+            if self.typeBox.isOpen { self.typeBox.add(c); return }      // a fast second letter was already on its way
+            guard self.listening else { return }
+            // The card takes the keys first, so the letters that follow never reach the app behind it.
+            self.typeBox.open(c)
             self.listener.cancel(); self.endListening()
             self.hud.hide()
-            self.typeBox.open(c)
         }
     }
     /// Everything that belongs to listening is switched off.
@@ -403,6 +407,8 @@ if args.count > 1, args[1].hasPrefix("--") {
             w.layoutIfNeeded(); try? await Task.sleep(nanoseconds: 500_000_000)
             let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2]))
+        case "--languages":
+            print(await Listener.languages(["en-US", "en-GB", "ar-SA"]))
         case "--typebox":
             // The typing card as a picture. Tayyar --typebox OUT.png TEXT
             if let (i, _) = TypeBox().picture(args.count > 3 ? args[3] : "", app: NSWorkspace.shared.icon(forFile: "/System/Applications/Notes.app"), name: "Notes") { try? NSBitmapImageRep(cgImage: i).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2])) }

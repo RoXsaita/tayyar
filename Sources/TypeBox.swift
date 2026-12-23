@@ -57,6 +57,11 @@ import QuartzCore
 
     private var font: NSFont { Brand.font(text.string.count > 90 ? 19 : 25, bold: true) }
 
+    func add(_ c: String) { text.insertText(c, replacementRange: text.selectedRange()) }
+
+    /// Builds the card ahead, so it opens at once.
+    func warm() { if panel == nil { _ = build(); lay() } }
+
     func toggle() { isOpen ? close() : open() }
 
     /// `start`: the letters that opened the card.
@@ -179,7 +184,7 @@ import QuartzCore
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             panel = p; return p
         }()
-        p.got = { [weak self] c in self?.disarm(); f(c) }
+        p.got = { [weak self] c in f(c); self?.disarm() }
         p.makeKeyAndOrderFront(nil)
     }
     func disarm() { if panel?.isVisible == true { panel?.orderOut(nil) } }
