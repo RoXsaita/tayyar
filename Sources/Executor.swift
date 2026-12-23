@@ -300,7 +300,7 @@ struct ToolFail: Error {
     }
 
     /// Opens a web address in the default browser (a new tab) and returns when the page has stopped drawing (at most 5 s).
-    func openURL(_ text: String) async throws -> String {
+    func openURL(_ text: String, reader: ScreenReader? = nil) async throws -> String {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = Executor.webURL(text) else { throw ToolFail("Give a full https:// address.") }
         note("Opening \(url.host ?? "link")")
@@ -308,7 +308,7 @@ struct ToolFail: Error {
         defer { magic?.pageDone() }
         if dryRun { trace.append("url \(t)"); return "Opened \(url.host ?? t) (dry run)." }
         let t0 = Date()
-        if Executor.gmailCompose(url) { return try await gmailDraft(url, t0: t0) }
+        if Executor.gmailCompose(url) { return try await gmailDraft(url, t0: t0, reader: reader ?? ScreenReader()) }
         // The browser's window title tells when the new page has arrived; then the screen must stand still.
         let browser = NSWorkspace.shared.urlForApplication(toOpen: url).flatMap { running($0) }
         let before = browser.flatMap { Executor.windowTitle(pid: $0.processIdentifier) }
@@ -357,7 +357,7 @@ struct ToolFail: Error {
     /// A Gmail compose link fills a full-page message that Gmail does not keep as a draft (seen live, 15 Dec 2026).
     /// So the app opens Gmail's own new-message window instead and types the fields: that window saves itself as a draft.
     /// It types only when the address bar shows that the window exists; else it reports a failure and types nothing.
-    func gmailDraft(_ link: URL, t0: Date) async throws -> String {
+    func gmailDraft(_ link: URL, t0: Date, reader: ScreenReader) async throws -> String {
         let f = Executor.gmailFields(link)
         let target = URL(string: "https://mail.google.com/mail/u/\(f.account)/#inbox?compose=new")!
         guard let appURL = NSWorkspace.shared.urlForApplication(toOpen: target) else { throw ToolFail("No browser to open Gmail.") }
@@ -388,10 +388,24 @@ struct ToolFail: Error {
         }
         // Only a full address is typed: with a bare name, Gmail's suggestion list could put in the wrong person.
         let fullAddress = f.to.contains("@") && !f.to.contains(" ")
-        if fullAddress { await typeText(f.to); try? await Task.sleep(nanoseconds: 200_000_000) }
-        await press(tab); try? await Task.sleep(nanoseconds: 150_000_000)
+        // The comma makes Gmail take the address as it is typed. Tab alone picks a suggestion and stays in the To field.
+        if fullAddress { await typeText(f.to + ","); try? await Task.sleep(nanoseconds: 200_000_000) }
+        /// Tab until the cursor is in the right field: at most `n` times. Nothing is typed into a wrong field.
+        func go(to role: String, _ name: String, _ n: Int) async throws {
+            for _ in 0..<n {
+                if stopped { throw Runner.UserStopped() }
+                await press(tab)
+                for _ in 0..<8 {
+                    try? await Task.sleep(nanoseconds: 40_000_000)
+                    let at = await reader.focusName(pid: br.processIdentifier)
+                    if at.role == role, name.isEmpty || at.name == name { return }
+                }
+            }
+            throw ToolFail("Gmail has a new message window, but the cursor did not reach the \(name.isEmpty ? "text" : "subject") field, so the message is not complete. Look at the screen and fill in what is missing. Nothing is sent.")
+        }
+        try await go(to: "AXTextField", "Subject", 4)
         if !f.subject.isEmpty { await typeText(f.subject); try? await Task.sleep(nanoseconds: 100_000_000) }
-        await press(tab); try? await Task.sleep(nanoseconds: 150_000_000)
+        try await go(to: "AXTextArea", "", 1)
         if !f.body.isEmpty { await typeText(f.body) }
         try? await Task.sleep(nanoseconds: 300_000_000)
         Log.write(String(format: "open_url: Gmail draft typed into the new message window after %.2fs", Date().timeIntervalSince(t0)))

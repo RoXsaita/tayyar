@@ -577,6 +577,57 @@ final class ScreenReader {
         }
     }
 
+    /// The people in the one open Gmail message of the front window, as Gmail shows them: one text for each chip, from To, Cc and Bcc.
+    /// Nil when there is no such message, more than one, a half-typed name, or a part that cannot be read.
+    func recipients(pid: pid_t) async -> [String]? {
+        await onQueue {
+            let ax = AXUIElementCreateApplication(pid), end = Date().addingTimeInterval(2.5)
+            AXUIElementSetMessagingTimeout(ax, 0.4)
+            guard let win = ScreenReader.element(ax, kAXFocusedWindowAttribute as String) else { return nil }
+            // From the window down to each Subject field, with everything above it.
+            var found: [[AXUIElement]] = [], stack: [(AXUIElement, [AXUIElement])] = [(win, [])]
+            while let (el, up) = stack.popLast() {
+                guard Date() < end else { return nil }
+                guard let n = ScreenReader.node(el) else { continue }
+                if n.role == "AXMenuBar" { continue }
+                if n.role == "AXTextField", n.title == "Subject" || n.desc == "Subject" { found.append(up); continue }
+                stack.append(contentsOf: n.kids.map { ($0, up + [el]) })
+            }
+            guard found.count == 1 else { return nil }
+            // The smallest part that holds the Subject field and the Send button is the message.
+            for box in found[0].reversed() {
+                var chips: [String] = [], typed = false, unread = false, subject = false, send = false
+                func walk(_ el: AXUIElement) {
+                    guard Date() < end, let n = ScreenReader.node(el) else { unread = true; return }
+                    if n.role == "AXTextField", n.title == "Subject" || n.desc == "Subject" { subject = true; return }
+                    if n.role == "AXButton", n.title.hasPrefix("Send") || n.desc.hasPrefix("Send") { send = true }
+                    if !subject {
+                        if n.role == "AXLink" { return }                              // the names of the rows
+                        if n.role == "AXComboBox", !n.valueText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { typed = true }
+                        if n.role == "AXStaticText" || n.role == "AXButton" {
+                            let t = (n.valueText.isEmpty ? n.title.isEmpty ? n.desc : n.title : n.valueText).trimmingCharacters(in: CharacterSet(charactersIn: ", \n\u{200B}\u{00A0}"))
+                            if !t.isEmpty { chips.append(t) }
+                            return
+                        }
+                    }
+                    n.kids.forEach(walk)
+                }
+                walk(box)
+                if subject && send { return typed || unread ? nil : chips }
+            }
+            return nil
+        }
+    }
+
+    /// The name and the kind of the thing that has the focus.
+    func focusName(pid: pid_t) async -> (role: String, name: String) {
+        await onQueue {
+            let ax = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(ax, 0.4)
+            guard let f = ScreenReader.element(ax, kAXFocusedUIElementAttribute as String), let n = ScreenReader.node(f) else { return ("", "") }
+            return (n.role, n.title.isEmpty ? n.desc : n.title)
+        }
+    }
+
     // MARK: small reads for the action code
 
     func onQueue<T>(_ f: @escaping () -> T) async -> T {

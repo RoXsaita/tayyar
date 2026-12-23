@@ -164,7 +164,7 @@ import AppKit
         check(p("hold up") == .hold(["up"], nil) && p("hold up left 0.8") == .hold(["up", "left"], 0.8) && p("hold up+left for 2 seconds") == .hold(["up", "left"], 2), "hold")
         check(p("hold w, d 1.5s") == .hold(["w", "d"], 1.5) && p("hold 5") == .hold(["5"], nil) && p("hold s") == .hold(["s"], nil) && p("hold s 2") == .hold(["s"], 2), "hold letters and numbers")
         check(p("hold") == nil && p("hold up 0") == nil && p("hold up -1") == nil && p("release") == .release([]) && p("release up") == .release(["up"]) && p("wait 0.5") == .wait(0.5) && p("wait") == nil, "release, wait, bad holds")
-        for bad in ["cmd", "ctrl", "fn", "escape", "return", "backspace", "delete", "banana"] { check((try? Holder.parse([bad])) == nil, "\(bad) cannot be held") }
+        for bad in ["cmd", "ctrl", "fn", "escape", "return", "backspace", "delete", "tab", "banana"] { check((try? Holder.parse([bad])) == nil, "\(bad) cannot be held") }
         func ran(_ lines: String, after: String = "say \"end\"") async -> (trace: [String], held: Bool, sent: String) {
             let w = Wire([reply(lines), reply(after, id: "t2")]), b = brain(w, a)
             b.final("drive the car"); await finish(b)
@@ -181,11 +181,14 @@ import AppKit
             check(r.trace == ["down 126", "up 126"] && r.sent.contains("Keys down now: up") && r.sent.contains("half size"), "keys stay down between rounds, with a picture: \(r.sent.prefix(300))")
             r = await ran("hold up\nclick e99\nsay \"ok\"")
             check(r.trace == ["down 126", "up 126"] && r.sent.contains("All keys were let go"), "a failed step lets the keys go")
-            for l in ["type \"x\"", "key cmd+t", "key return", "url https://example.com", "scroll down", "open Notes"] {
+            for l in ["type \"x\"", "key cmd+t", "key meta+w", "key win+w", "key alt+left", "key kp_enter", "key tab", "key a tab", "key ctrl+a x2", "key return", "url https://example.com", "scroll down", "open Notes"] {
                 let w = Wire([reply("hold up\n\(l)\nsay \"ok\"")]), b = brain(w, a); b.final("go"); await finish(b)
                 let t = b.runner.exec.trace, i = t.firstIndex(of: "up 126") ?? 999
                 check(i == 2 && t.count > 3, "keys go up before: \(l) \(t)")
             }
+            r = await ran("hold up space\nkey a\nclick e1\nrelease\nsay \"ok\"")
+            check(r.trace == ["down 126", "down 49", "up 49", "up 126"], "a click lets space go, not the gas: \(r.trace)")
+            check(Runner.withKeysDown(.key("space")) && Runner.withKeysDown(.key("a x3")) && Runner.withKeysDown(.key("shift+a")) && !Runner.withKeysDown(.key("cmd")) && !Runner.withKeysDown(.key("nonsense")), "keys beside held keys")
             let w = Wire([reply("hold up shift")]); w.delay = 0
             let b = brain(w, a); w.replies.append(reply("wait 1")); w.delay = 30_000_000
             b.final("drive"); try? await Task.sleep(nanoseconds: 700_000_000)
@@ -198,17 +201,18 @@ import AppKit
         for t in ["Send the note", "Save the event with Lena", "Create the event and invite Omar", "Add a guest to the event", "Delete the note", "Book the event", "Pay for the game", "Share the file", "Call Lena", "Sign in to the calendar", "Post the reminder", "Add lena@example.com to the event", "Do it", "Save", "Empty the file"] { check(!Runner.forMe(t), "countdown: \(t)") }
         for t in ["Sign in", "Log in", "Continue with Google", "Allow", "Authorize app", "Call", "تسجيل الدخول"] { check(lvl(t) == 1, "countdown before: \(t)") }
         check(Runner.account(inTitle: "Inbox (3) - dana@example.com - Gmail") == "dana@example.com" && Runner.account(inTitle: "Inbox - Gmail") == nil && Runner.account(inTitle: "a@example.com b@example.com") == nil, "the account in the title")
-        check(Runner.onlyMine(["Dana <dana@example.com>", "To dana@example.com"], me: "dana@example.com"), "only the user's own address")
-        check(!Runner.onlyMine([], me: "dana@example.com") && !Runner.onlyMine(["dana@example.com, omar@example.com"], me: "dana@example.com") && !Runner.onlyMine(["dana@example.com", "+1"], me: "dana@example.com") && !Runner.onlyMine(["dana@example.com.evil.test"], me: "dana@example.com"), "another address, or not sure")
+        let me = "dana@example.com"
+        for c in ["dana@example.com", "Dana Weiss (example.com)", "Dana <dana@example.com>"] { check(Runner.ownChip([c], me: me) == c, "only the user: \(c)") }
+        for c in [nil, [], ["dana@example.com", "Omar (example.org)"], ["Dana Weiss"], ["Omar (example.org)"], ["dana@example.com", "+1"], ["dana@example.com.evil.test"]] as [[String]?] { check(Runner.ownChip(c, me: me) == nil, "not sure: \(c ?? [])") }
         do {
             func took(_ lines: String, own: Bool) async -> Double {
                 let w = Wire([reply(lines)]), b = brain(w, a, countdown: 0.4); var s = 0.0
                 b.onRunning = { if $0 { Task { @MainActor in b.runner.ownDraft = own ? (Date(), "dana@example.com") : nil } } }; w.delay = 5_000_000
                 b.onDone = { _, _, x, _, _ in s = x }; b.final("send it to me"); await finish(b); return s
             }
-            let me = await took("confirm \"Send the email\"\nclick e2\nsay \"ok\"", own: true), other = await took("confirm \"Send the email\"\nclick e2\nsay \"ok\"", own: false)
+            let mine = await took("confirm \"Send the email\"\nclick e2\nsay \"ok\"", own: true), other = await took("confirm \"Send the email\"\nclick e2\nsay \"ok\"", own: false)
             let changed = await took("click e1\nclick e2\nsay \"ok\"", own: true), twice = await took("click e2\nclick e2\nsay \"ok\"", own: true)
-            check(me < 0.4 && other > 0.4 && changed > 0.4 && twice > 0.4, "an email to the user only: \(me) \(other) \(changed) \(twice)")
+            check(mine < 0.4 && other > 0.4 && changed > 0.4 && twice > 0.4, "an email to the user only: \(mine) \(other) \(changed) \(twice)")
         }
 
         // confirm covers one step only

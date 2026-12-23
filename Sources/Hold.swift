@@ -45,7 +45,7 @@ import Carbon
                 out.append((m.1, k, m.0)); continue
             }
             guard let c = keyCodes[k] else { throw ToolFail("Unknown key \(n). hold takes keys such as up, left, w, space, shift.") }
-            guard ![53, 36, 76, 51, 117].contains(c) else { throw ToolFail("\(n) cannot be held. Use key \(n).") }
+            guard ![53, 36, 76, 51, 117, 48].contains(c) else { throw ToolFail("\(n) cannot be held. Use key \(n).") }
             out.append((c, k, []))
         }
         guard !out.isEmpty else { throw ToolFail("hold needs a key, such as hold up.") }

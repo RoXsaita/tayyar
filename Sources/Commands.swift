@@ -251,21 +251,22 @@ enum Guard {
 
     /// An email that this app itself has just written, with the user's own address as the only recipient.
     /// Any other step in between that could change it ends this.
-    var ownDraft: (at: Date, me: String)?
-    /// Checked on the page itself, right before the send: every address that the window shows must be the user's own.
-    /// When nothing can be read, the answer is no, and the countdown comes.
-    private func mineOnly() async -> Bool {
+    /// `chip` is how Gmail shows that one recipient.
+    var ownDraft: (at: Date, chip: String)?, kept: (at: Date, chip: String)?       // kept: only for a test
+    /// Checked on the page itself, right before the send: the message must still have exactly that one recipient.
+    /// When anything cannot be read, the answer is no, and the countdown comes.
+    func mineOnly() async -> Bool {
         guard let d = ownDraft, Date().timeIntervalSince(d.at) < 120 else { return false }
         if exec.dryRun { return true }
-        let title = front.flatMap { Executor.windowTitle(pid: $0.processIdentifier) } ?? ""
-        let hits = await reader.find("@", pid: front?.processIdentifier ?? 0, limit: 60).filter { title.isEmpty || !$0.label.contains(title.prefix(60)) }
-        let ok = hits.count < 50 && !hits.contains { $0.label.count > 150 } && Runner.onlyMine(hits.flatMap { [$0.label, $0.value] }, me: d.me)
-        if !ok { Log.write("own email: not sure (\(hits.count) things with an address)") }
-        return ok
+        let now = await reader.recipients(pid: front?.processIdentifier ?? 0)
+        if now != [d.chip] { Log.write("own email: not sure (\(now.map { "\($0.count) recipients" } ?? "not readable"))"); return false }
+        return true
     }
-    static func onlyMine(_ texts: [String], me: String) -> Bool {
-        let all = texts.flatMap { $0.matches(of: /[^\s<>()",;:]+@[^\s<>()",;:]+/).map { String($0.0).lowercased() } }
-        return !all.isEmpty && all.allSatisfy { $0 == me } && !texts.contains { $0.contains(/\+\d+/) }
+    /// The chip of an address that was typed in full. Gmail shows it as the address, or as "Name (domain)".
+    static func ownChip(_ chips: [String]?, me: String) -> String? {
+        guard let c = chips, c.count == 1, let domain = me.split(separator: "@").last else { return nil }
+        let t = c[0].lowercased()
+        return t == me || t.hasSuffix("(\(domain))") || t.hasSuffix("(\(me))") || t.hasSuffix("<\(me)>") ? c[0] : nil
     }
 
     /// The address of the signed-in account, from the title of a Gmail window: "Inbox (3) - name@example.com - Gmail".
@@ -355,6 +356,8 @@ enum Guard {
         if stopped { throw UserStopped() }
         holder.touch()
         if holder.isDown, !Runner.withKeysDown(c) { holder.letGo(nil) }
+        // Space was checked for the thing that has the focus now. A click can move the focus, so space goes up first.
+        if case .click = c { holder.release([49]) }
         switch c { case .hold, .release, .wait, .look: break; default: holdChecked = nil }      // the focus may have moved
         if exec.postTo != nil, !Runner.withKeysDown(c) { switch c { case .say, .ask: break; default: throw ToolFail("Only keys work in this test.") } }
         if c.isAction, !Runner.keepsDraft(c) { ownDraft = nil }
@@ -379,8 +382,9 @@ enum Guard {
             hud.act(Step(glyph: "globe", verb: "Open", object: URL(string: u)?.host ?? "the page"), heard: heard)
             if let link = Executor.webURL(u), Executor.gmailCompose(link) {
                 ownDraft = nil
-                let r = try await exec.openURL(u), f = Executor.gmailFields(link)
-                if !f.hasCopies, let me = front.flatMap({ Executor.windowTitle(pid: $0.processIdentifier) }).flatMap(Runner.account), f.to.lowercased() == me { ownDraft = (Date(), me) }
+                let r = try await exec.openURL(u, reader: reader), f = Executor.gmailFields(link)
+                if !f.hasCopies, let a = front, let me = Executor.windowTitle(pid: a.processIdentifier).flatMap(Runner.account), f.to.lowercased() == me,
+                   let chip = Runner.ownChip(await reader.recipients(pid: a.processIdentifier), me: me) { ownDraft = (Date(), chip) }
                 return r
             }
             let p = try exec.startURL(u)
@@ -633,7 +637,12 @@ enum Guard {
     static func withKeysDown(_ c: Cmd) -> Bool {
         switch c {
         case .hold, .release, .wait, .look, .click: return true
-        case .key(let k): let t = k.lowercased(); return !["cmd", "command", "super", "ctrl", "control", "esc", "return", "enter"].contains { t.contains($0) }
+        case .key(let k):
+            // Read the way key() reads it. What is not understood lets the keys go.
+            let one = k.replacing(/\s+[x×]?\s*\d{1,3}$/, with: "")
+            guard let all = parseCombo(k).map({ [$0] }) ?? parseCombo(one).map({ [$0] }) ?? parseKeySequence(k) else { return false }
+            let stops: Set<CGKeyCode> = Set(modifierKeys.values.map(\.1)).union([53, 36, 76, 48])
+            return all.allSatisfy { c in c.flags.subtracting(.maskShift).isEmpty && !(c.code.map(stops.contains) ?? false) }
         default: return false
         }
     }
@@ -677,6 +686,7 @@ enum Guard {
         exec.calcHasResult = false
         hud.act(Step(glyph: "command", verb: "Press", object: combos.prefix(8).map { prettyKeys($0.label) }.joined(separator: " ") + (combos.count > 8 ? " …" : "") + (n > 1 ? " ×\(n)" : "")), heard: heard)
         exec.magic?.keys(combos.map { prettyKeys($0.label) }, times: n)
+        ownDraft = nil          // one send only
         for _ in 0..<n {
             for c in combos {
                 if stopped { throw UserStopped() }
