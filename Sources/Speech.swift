@@ -255,6 +255,12 @@ final class Listener {
             print("change just after the key is up: microphone \(l.engine.isRunning ? "STILL ON" : "off")")
             await set(dev)
         }
+        // The system stops the engine and sends this notice when the microphone goes away. A switch of the default microphone alone does not do it.
+        func pulled() async { l.engine.stop(); levels = 0; NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: l.engine); try? await Task.sleep(nanoseconds: 300_000_000) }
+        await use("microphone pulled out while listening") { await pulled(); print("  microphone \(l.engine.isRunning ? "on" : "OFF") again") }
+        l.prepare(); for _ in 0..<60 where l.ready == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
+        try? l.start(); try? await Task.sleep(nanoseconds: 300_000_000); l.stop(); try? await Task.sleep(nanoseconds: 110_000_000); await pulled()
+        print("pulled out just after the key is up: microphone \(l.engine.isRunning ? "STILL ON" : "off")")
         var now = AudioDeviceID(0); n = 4; a = prop(kAudioHardwarePropertyDefaultInputDevice); AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n, &now)
         print("microphone before \(dev), now \(now)")
     }
