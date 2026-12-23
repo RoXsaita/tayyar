@@ -148,10 +148,14 @@ enum Guard {
     static func worst(_ labels: [String]) -> Level { worst(labels.map { Seen(text: $0, button: false) }) }
     /// A label on the screen, and whether it is on a real button.
     /// `page`: a link that only opens another page, such as "Post" on X that opens the box to write in.
-    struct Seen: Equatable { var text: String, button: Bool, page = false }
+    struct Seen: Equatable {
+        var text: String, button: Bool, page = false
+        /// Only these exact names. "Pay and send" or "Send invite" on a link is never free.
+        var opensBox: Bool { page && !button && ["post", "new post", "tweet"].contains(text.lowercased().trimmingCharacters(in: .whitespaces)) }
+    }
     static func worst(_ labels: [Seen]) -> Level {
         var out = Level.free
-        for l in labels where !(l.page && kind(l.text) == "send") { switch label(l.text, button: l.button) { case .never(let w): return .never(w); case .countdown(let w): out = .countdown(w); case .free: break } }
+        for l in labels { switch label(l.text, button: l.button) { case .never(let w): return .never(w); case .countdown(let w): if !l.opensBox { out = .countdown(w) }; case .free: break } }
         return out
     }
 
@@ -355,10 +359,16 @@ enum Guard {
     private func needsCountdown(_ c: Cmd, _ what: String) async -> Bool {
         let send = Guard.kind(what) == "send"
         switch c {
-        case .type, .scroll, .wait, .hold, .release: return false
+        case .scroll, .wait, .release: return false
+        case .type(let t):
+            // Letters and spaces outside a field are shortcuts and button presses, and a tab leaves the field.
+            if t.contains("\t") { return true }
+            if exec.dryRun { return false }
+            guard let f = await reader.focus(pid: front?.processIdentifier ?? 0) else { return true }
+            return !ScreenReader.textRoles.contains(f.role)
         case .set(let i, _): return !Runner.textRoles.contains(known[i]?.role ?? "")
         case .click(.id(let i), _, _) where Runner.textRoles.contains(known[i]?.role ?? ""): return false
-        case .click(let t, _, _): if exec.dryRun { return true }; guard let p = try? await place(t) else { return true }; if await reader.isText(at: p) { return false }; guard send else { return true }; let l = await reader.labels(at: p); return !l.contains { $0.page }
+        case .click(let t, _, _): if exec.dryRun { return true }; guard let p = try? await place(t) else { return true }; if await reader.isText(at: p) { return false }; guard send else { return true }; let l = await reader.labels(at: p); return !l.contains { $0.opensBox }
         case .key(let k): return !Runner.onlyMoves(k)
         case .url, .open, .window: return !send
         default: return true
@@ -628,7 +638,7 @@ enum Guard {
         // The safety check looks at what is really at this place now, also for plain points, rows and texts.
         if !right {
             let seen = await reader.labels(at: p)
-            if seen.contains(where: { $0.page && $0.text == name }) { labels = [] }
+            if seen.contains(where: { $0.opensBox && $0.text == name }) { labels = [] }
             if try await gate(Guard.worst(labels + seen), by: .point(p)) {
                 // The page can change in three seconds: press only when the same thing is still at the same place.
                 let now = try await place(t), again = await reader.labels(at: p)

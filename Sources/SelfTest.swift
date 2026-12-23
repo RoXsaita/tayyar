@@ -349,6 +349,8 @@ import AppKit
             check(r.trace.suffix(3) == ["type I am late", "COUNT", "key return"], "new text after a countdown gets its own: \(r.trace)")
             r = await order("type \"What is the capital of Peru\"\nkey return\nsay \"ok\"", [box]); check(r.counts == 0, "a question to an AI chat has no countdown")
             r = await order("confirm \"Delete the file\"\nopen Notes\nsay \"ok\"", [box]); check(r.trace.first == "COUNT", "other risky steps count before anything: \(r.trace)")
+            r = await order("confirm \"Post it\"\nhold space 0.1\nsay \"ok\"", [box]); check(r.trace.first == "COUNT", "holding a key can press a button, so it counts: \(r.trace)")
+            r = await order("confirm \"Post it\"\ntype \"a\\tb\"\nsay \"ok\"", [box]); check(r.trace.first == "COUNT", "a tab leaves the field, so it counts: \(r.trace)")
             r = await order("confirm \"Send it\"\nclick e22\nsay \"ok\"", [el(22, "button", "")]); check(r.trace == ["COUNT", "click id(22) x1"], "a send button with no name counts")
             r = await order("type \"Hi\"\nkey cmd+return x3\nsay \"ok\"", [box]); check(r.counts == 1 && r.trace.filter { $0.contains("return") }.count == 1, "one countdown, one send: \(r.trace)")
             for k in ["tab", "down x3", "escape", "shift+return", "cmd+a", "cmd+v", "tab tab down"] { check(Runner.onlyMoves(k), "only moves: \(k)") }
@@ -368,6 +370,8 @@ import AppKit
         do {
             func c(_ t: String, _ button: Bool, _ page: Bool) -> Bool { Guard.worst([Guard.Seen(text: t, button: button, page: page)]).isFree }
             check(c("Post", false, true) && !c("Post", true, false) && !c("Post", false, false) && !c("Delete", false, true) && !c("Buy now", false, true), "a link that opens the box is free")
+            for t in ["Pay and send", "Send invite", "Buy and share", "Publish", "Post payment", "Submit"] { check(!Guard.Seen(text: t, button: false, page: true).opensBox, "not a box: \(t)") }
+            if case .never = Guard.worst([Guard.Seen(text: "Pay and send", button: false, page: true)]) {} else { check(false, "a pay link stays blocked") }
             check(ScreenReader.opensPage(URL(string: "https://x.com/compose/post")) && !ScreenReader.opensPage(URL(string: "https://x.com/#")) && !ScreenReader.opensPage(URL(string: "https://x.com/a?do=post")) && !ScreenReader.opensPage(URL(string: "javascript:void(0)")) && !ScreenReader.opensPage(nil), "which links only open a page")
         }
         // Stop
