@@ -85,7 +85,7 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 3.6.3 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.6.4 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
@@ -267,13 +267,30 @@ import SwiftUI
         if Date().timeIntervalSince(pressAt) < 0.35 { if secure { cancelChord() } else { tapped() } } else { stopListening() }
     }
 
+    let launchedAt = Date()
+    static func relaunch() {
+        Log.write("restart: the microphone does not start")
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // The path is an argument, not a part of the command.
+        p.arguments = ["-c", "while kill -0 $2 2>/dev/null; do sleep 0.1; done; sleep 0.7; exec /usr/bin/open -g \"$1\"", "sh", Bundle.main.bundlePath, "\(getpid())"]
+        do { try p.run() } catch { Log.write("restart failed: \(error.localizedDescription)"); return }
+        NSApp.terminate(nil)
+    }
+
     func startListening(warm: Bool = true) {
         voice.stopSpeaking(at: .immediate)
         lastText = ""; lastChange = Date()
         listener.words = hints()
         do { try listener.start() } catch {
-            hud.show("✕ Microphone", (error as? ToolFail)?.msg ?? error.localizedDescription, hideAfter: 5)
+            let why = error as? Mic.Why
             Log.write("listen failed: \((error as? ToolFail)?.msg ?? "\(error)")")
+            if case .failed = why, Date().timeIntervalSince(launchedAt) > 60, !brain.running {
+                // Three tries did not help, so something in this process is stuck. A new start is the sure way out. Not twice in a minute.
+                hud.show("✕ Microphone", "Restarting. Talk again in 5 seconds.", hideAfter: 5)
+                after(1.2) { App.relaunch() }
+                return
+            }
+            hud.show("✕ Microphone", (error as? ToolFail)?.msg ?? why?.words ?? "It did not start. Try again.", hideAfter: 5)
             if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
             return
         }

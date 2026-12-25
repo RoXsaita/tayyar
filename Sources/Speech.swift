@@ -7,11 +7,7 @@ import Speech
 /// Measured 22 Dec 2026: words are final about 0.05 s after the sound ends.
 final class Listener {
     let locale: Locale
-    /// Bound to one microphone. A headset that comes or goes changes the microphone, and then a new engine is made.
-    private var engine = AVAudioEngine()
-    private var testFormat: AVAudioFormat?      // only --mictest: a wrong format, which raises the exception of a changed headset
     private var micWanted = false               // true only from the key press until the key is up: nothing else may open the microphone
-    private var stale = false, watch: NSObjectProtocol?
     var onLevel: ((Float) -> Void)?
     var onText: ((String, Bool) -> Void)?       // (text, isFinal), always on the main thread
     var words: [String] = []                    // names that help the recogniser: apps, people, labels on the screen
@@ -41,7 +37,6 @@ final class Listener {
     private(set) var first = ""                 // what the first listener wrote
     private var writing: (upTo: Int, task: Task<Bool, Never>)?      // the pass that runs now
     private var covered = 0, asked = 0, lastWords = "", closing = false
-    private var converter: AVAudioConverter?
     private var round = 0
     private(set) var problem: String?
 
@@ -67,8 +62,8 @@ final class Listener {
 
     @MainActor func start() throws {
         cancel()
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { throw ToolFail("Allow the microphone for Tayyar in System Settings, Privacy.") }
-        guard let s = ready, let fmt = s.format else { prepare(); throw ToolFail(problem ?? "Speech is still starting. Try again in a second.") }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { throw Mic.Why.notAllowed }
+        guard let s = ready, let fmt = s.format else { prepare(); throw ToolFail(problem ?? "Still starting. Try again in a second.") }
         ready = nil; live = s; lastText = ""; finished = false
         sound = Sound(); sure = []; arabic = false; first = ""; covered = 0; asked = 0; lastWords = ""; closing = false
         round += 1
@@ -87,42 +82,23 @@ final class Listener {
         }
     }
 
-    /// Connects the microphone that the Mac uses now. AVAudioEngine raises an Objective-C exception, which ends the app,
-    /// when its idea of the microphone is old. So the exception is caught, and a new engine gets a second and a third try.
+    /// Connects the microphone that the Mac uses now. The sound devices can be changing just then, so it gets three tries.
     @MainActor private func openMic(_ cont: AsyncStream<AnalyzerInput>.Continuation, _ fmt: AVAudioFormat) throws {
         if let file { play(file, cont, fmt); return }
-        var why: Error = ToolFail("No microphone found.")
+        var why: Error = Mic.Why.none
         for n in 0..<3 {
-            if n > 0 || stale { newEngine() }
-            var bad: Error?
-            let raised = TYCatch { do { try self.connect(cont, fmt) } catch { bad = error } }
-            if raised == nil && bad == nil { if n > 0 { Log.write("microphone: new engine helped, try \(n + 1)") }; return }
-            if let raised { Log.write("microphone: \(raised)") }
-            why = bad ?? ToolFail("The microphone changed. Try again.")
-            stale = true
+            if n > 0 { Thread.sleep(forTimeInterval: 0.06) }
+            do { try connect(cont, fmt); if n > 0 { Log.write("microphone: open at try \(n + 1)") }; return } catch { why = error }
+            if why as? Mic.Why == .notAllowed { break }
         }
         throw why
     }
 
-    private func newEngine() {
-        let old = engine
-        _ = TYCatch { if old.isRunning { old.stop() }; old.inputNode.removeTap(onBus: 0) }
-        if let watch { NotificationCenter.default.removeObserver(watch) }
-        watch = nil
-        engine = AVAudioEngine(); stale = false
-    }
-
-    private func connect(_ cont: AsyncStream<AnalyzerInput>.Continuation, _ fmt: AVAudioFormat) throws {
-        let node = engine.inputNode
-        var mic = node.outputFormat(forBus: 0)
-        if let t = testFormat { mic = t; testFormat = nil }
-        guard mic.sampleRate > 0, mic.channelCount > 0 else { throw ToolFail("No microphone found.") }
-        let conv = AVAudioConverter(from: mic, to: fmt)
-        converter = conv
+    @MainActor private func connect(_ cont: AsyncStream<AnalyzerInput>.Continuation, _ fmt: AVAudioFormat) throws {
         let sound = sound
-        var lastLevel = Date.distantPast
-        node.removeTap(onBus: 0)
-        node.installTap(onBus: 0, bufferSize: 1024, format: mic) { [weak self] buf, _ in
+        var conv: AVAudioConverter?, lastLevel = Date.distantPast       // used on the thread of the microphone only
+        try Mic.shared.open(sound: { [weak self] buf in
+            if conv == nil { conv = AVAudioConverter(from: buf.format, to: fmt) }
             if let o = Listener.convert(buf, conv, fmt) { Listener.keep(o, sound); cont.yield(AnalyzerInput(buffer: o)) }
             guard Date().timeIntervalSince(lastLevel) > 0.04, let ch = buf.floatChannelData?[0], buf.frameLength > 0 else { return }
             lastLevel = Date()
@@ -130,23 +106,16 @@ final class Listener {
             for i in 0..<Int(buf.frameLength) { sum += ch[i] * ch[i] }
             let v = min(1, max(0, (20 * log10(max(sqrt(sum / Float(buf.frameLength)), 1e-5)) + 50) / 40))     // -50 dB..-10 dB -> 0..1
             DispatchQueue.main.async { self?.onLevel?(v) }
-        }
-        engine.prepare()
-        try engine.start()
-        if watch == nil { observe() }
+        }, changed: { [weak self] in MainActor.assumeIsolated { self?.reconnect() } })
     }
 
-    /// The microphone changed, for example because a headset connected. While he talks, the new one takes over in the same sentence.
-    private func observe() {
-        let mine = engine
-        watch = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: mine, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.engine === mine else { return }
-                self.stale = true
-                guard self.micWanted, let s = self.live, !self.finished, let cont = s.input, let fmt = s.format, !mine.isRunning else { return }
-                Log.write("microphone changed while listening")
-                do { try self.openMic(cont, fmt) } catch { Log.write("microphone: no new one"); self.stop() }
-            }
+    /// The microphone changed while he talks, for example because a headset connected: the new one takes over in the same sentence.
+    @MainActor private func reconnect(_ n: Int = 0) {
+        guard micWanted, let s = live, !finished, let cont = s.input, let fmt = s.format else { return }
+        let me = round
+        do { try connect(cont, fmt); Log.write("microphone changed while listening") } catch {
+            guard n < 3 else { Log.write("microphone: no new one"); stop(); return }
+            after(0.25) { [weak self] in guard let self, self.round == me else { return }; self.reconnect(n + 1) }
         }
     }
 
@@ -260,7 +229,7 @@ final class Listener {
         s.replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func end() {
+    @MainActor private func end() {
         guard !finished, !closing else { return }
         closing = true
         stopMic()
@@ -291,15 +260,15 @@ final class Listener {
         }
     }
 
-    private func stopMic() {
+    @MainActor private func stopMic() {
         micWanted = false
-        if let raised = TYCatch({ if self.engine.isRunning { self.engine.stop() }; self.engine.inputNode.removeTap(onBus: 0) }) { Log.write("microphone: \(raised)"); stale = true }
+        Mic.shared.close()
     }
 
     @MainActor func cancel() {
         round += 1
         finished = true
-        if micWanted || engine.isRunning { stopMic() }
+        if micWanted { stopMic() }
         if let s = live {
             live = nil
             s.input?.finish()
@@ -320,58 +289,50 @@ final class Listener {
         return err == nil && o.frameLength > 0 ? o : nil
     }
 
-    /// Test: a sound file at real speed, through the same engine. Prints the words with times.
-    /// Test: the microphone changes between two uses and during one, as with a headset. Prints how many sounds came in.
+    /// Test: the microphone, a dead sound device, a change while he talks, and a failure. Changes no setting of the Mac and makes no noise.
+    /// With --say FILE.wav: plays it into a loopback device (no sound outside) and listens to that device as if it was the microphone.
     @MainActor static func micTest() async {
-        func prop(_ sel: AudioObjectPropertySelector) -> AudioObjectPropertyAddress { .init(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain) }
-        var dev = AudioDeviceID(0), n = UInt32(4), a = prop(kAudioHardwarePropertyDefaultInputDevice)
-        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n, &dev)
-        var busy = UInt32(0); n = 4; a = prop(kAudioDevicePropertyDeviceIsRunningSomewhere)
-        AudioObjectGetPropertyData(dev, &a, 0, nil, &n, &busy)
-        guard busy == 0 else { print("the microphone is in use, no test"); return }
-        // The other microphones on this Mac, to switch to and back.
-        a = prop(kAudioHardwarePropertyDevices); AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n)
-        var all = [AudioDeviceID](repeating: 0, count: Int(n) / 4); AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n, &all)
-        let other = all.first { d in
-            var n = UInt32(0), a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput, mElement: 0)
-            AudioObjectGetPropertyDataSize(d, &a, 0, nil, &n); return d != dev && n > 0
-        }
-        func set(_ d: AudioDeviceID) async {
-            var d = d, a = prop(kAudioHardwarePropertyDefaultInputDevice); let st = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, 4, &d)
-            try? await Task.sleep(nanoseconds: 400_000_000); print("  microphone switched to device \(d), status \(st)")
-        }
-        let l = Listener(locale: "en-US"); var levels = 0
-        l.onLevel = { _ in levels += 1 }
+        func wait(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        guard Mic.busy(Mic.current) == false else { print("the microphone is in use, no test"); return }
+        let real = Mic.current, other = Mic.inputs().first { $0 != real }
+        let l = Listener(locale: "en-US"); var levels = 0, text = ""
+        l.onLevel = { _ in levels += 1 }; l.onText = { t, _ in text = t }
+        func ready() async { l.prepare(); for _ in 0..<60 where l.ready == nil { await wait(0.05) } }
         func use(_ what: String, during: (() async -> Void)? = nil) async {
-            l.prepare(); for _ in 0..<60 where l.ready == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
-            levels = 0; let t = Date()
-            do { try l.start(); let ms = Int(Date().timeIntervalSince(t) * 1000); await during?(); try? await Task.sleep(nanoseconds: 600_000_000); print("\(what): opened in \(ms) ms, \(levels) sound levels, engine rate \(Int(l.engine.inputNode.outputFormat(forBus: 0).sampleRate))") }
-            catch { print("\(what): \(error)") }
-            l.cancel()
+            await ready(); levels = 0; let t = Date()
+            do { try l.start(); let ms = Int(Date().timeIntervalSince(t) * 1000); await during?(); levels = 0; await wait(0.6)
+                print("\(levels > 5 ? "ok  " : "FAIL") \(what): opened in \(ms) ms, \(levels) sound levels, device \(Mic.shared.device), \(Int(Mic.shared.rate)) Hz")
+            } catch { print("     \(what): \((error as? Mic.Why)?.words ?? "\(error)")") }
+            l.cancel(); if Mic.shared.isOpen { print("FAIL the microphone is STILL ON") }
         }
-        await use("first use")
-        await use("second use")
-        l.testFormat = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1); await use("wrong format, as after a headset change")
-        await use("next use")
+        await use("first use"); await use("second use")
+        // The error of 25 Dec 2026: the joined device of Apple's engine is gone.
+        func engine() -> String { let e = AVAudioEngine(), f = e.inputNode.outputFormat(forBus: 0); guard f.sampleRate > 0 else { return "no format" }
+            var r = "works"; if let x = TYCatch({ e.inputNode.installTap(onBus: 0, bufferSize: 1024, format: f) { _, _ in }; e.prepare(); do { try e.start(); e.stop() } catch { r = "error \((error as NSError).code)" } }) { r = "\(x)" }; return r }
+        let before = engine(); let gone = Mic.dropJoined(); await wait(0.4)
+        print("     Apple's engine: \(before); \(gone) joined device removed; now: \(engine())")
+        await use("with the dead device")
         if let other {
-            await set(other); await use("another microphone")
-            await set(dev); await use("back again")
-            await use("change while listening") { await set(other) }
-            await set(dev); await use("last use")
-            l.prepare(); for _ in 0..<60 where l.ready == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
-            try? l.start(); try? await Task.sleep(nanoseconds: 300_000_000); l.stop(); try? await Task.sleep(nanoseconds: 110_000_000)
-            await set(other); try? await Task.sleep(nanoseconds: 900_000_000)
-            print("change just after the key is up: microphone \(l.engine.isRunning ? "STILL ON" : "off")")
-            await set(dev)
+            await use("another microphone while he talks") { Mic.testDevice = other; Mic.shared.deviceChanged(); await wait(0.5) }
+            Mic.testDevice = nil; await use("back again")
+            await ready(); try? l.start(); await wait(0.3); l.stop(); await wait(0.11); Mic.testDevice = other; Mic.shared.deviceChanged(); await wait(0.9)
+            print("\(Mic.shared.isOpen ? "FAIL" : "ok  ") change just after the key is up: microphone \(Mic.shared.isOpen ? "STILL ON" : "off")"); Mic.testDevice = nil
         }
-        // The system stops the engine and sends this notice when the microphone goes away. A switch of the default microphone alone does not do it.
-        func pulled() async { l.engine.stop(); levels = 0; NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: l.engine); try? await Task.sleep(nanoseconds: 300_000_000) }
-        await use("microphone pulled out while listening") { await pulled(); print("  microphone \(l.engine.isRunning ? "on" : "OFF") again") }
-        l.prepare(); for _ in 0..<60 where l.ready == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
-        try? l.start(); try? await Task.sleep(nanoseconds: 300_000_000); l.stop(); try? await Task.sleep(nanoseconds: 110_000_000); await pulled()
-        print("pulled out just after the key is up: microphone \(l.engine.isRunning ? "STILL ON" : "off")")
-        var now = AudioDeviceID(0); n = 4; a = prop(kAudioHardwarePropertyDefaultInputDevice); AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n, &now)
-        print("microphone before \(dev), now \(now)")
+        Mic.shared.testFail = 1; await use("it does not start"); Mic.shared.testFail = nil
+        Mic.testDevice = 0; await use("no microphone"); Mic.testDevice = nil
+        await use("last use")
+        if let i = CommandLine.arguments.firstIndex(of: "--say"), let d = other {
+            for _ in 0..<40 where Mic.busy(d) { await wait(0.1) }
+            guard !Mic.busy(d) else { print("     the loopback device is in use: no spoken test"); return }
+            for f in CommandLine.arguments[(i + 1)...] {
+                guard let p = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: f)) else { continue }
+                p.currentDevice = Mic.uid(d); Mic.testDevice = d; await ready(); text = ""
+                try? l.start(); await wait(0.2); p.play(); await wait(p.duration + 0.3); l.stop(); for _ in 0..<60 where !l.finished { await wait(0.05) }
+                print("     heard \((f as NSString).lastPathComponent): \(text)")
+            }
+            Mic.testDevice = nil
+        }
+        print("\(Mic.current == real ? "ok  " : "FAIL") the Mac's own setting did not change")
     }
     /// Test: sound files on the way of the microphone, with both listeners. Prints the words with times.
     @MainActor static func earsTest(_ files: [String]) async {
