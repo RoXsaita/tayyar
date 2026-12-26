@@ -85,7 +85,7 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 3.6.4 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.6.5 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
@@ -154,6 +154,7 @@ import SwiftUI
     @objc func newTalk() { brain.fresh(); brain.past = []; brain.notes = []; brain.instant.last = nil; hud.show("✓ New conversation", "", hideAfter: 1.5) }
 
     func showWindow(_ pane: String) {
+        Log.write("window: \(pane)")
         model.pane = pane; model.refresh()
         if window == nil {
             let w = NSWindow(contentRect: NSRect(origin: .zero, size: Panel.size), styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -167,7 +168,16 @@ import SwiftUI
         NSApp.activate()
     }
     func windowWillClose(_ n: Notification) { NSApp.setActivationPolicy(.accessory) }
-    func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool { showWindow(model.ready ? "History" : "Setup"); return true }
+    // macOS sends "reopen" also when a program opens Tayyar in the background (Siri's app service, `open -g`).
+    // Only an open by the user makes Tayyar the active app, so only then the window comes to the front.
+    func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self else { return }
+            guard NSApp.isActive else { Log.write("reopen in the background: window stays closed"); return }
+            self.showWindow(self.model.ready ? "History" : "Setup")
+        }
+        return false
+    }
 
     // MARK: typed requests
 
