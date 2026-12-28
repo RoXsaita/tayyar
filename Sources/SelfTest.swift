@@ -549,6 +549,101 @@ import AppKit
             let d = brain(v, a); d.onDone = { _, x, _, _, _ in said = x }; d.final("what is there now"); await finish(d)
             check(said == "Fine." && v.sent.count == 2 && (v.sent[1]["thinking"] as? [String: String])?["display"] == nil, "without titles when the API refuses them: \(said) \(v.sent.count)")
         }
+        // An open session: the microphone stays open for the next requests
+        do {
+            @MainActor final class Room {
+                var open = false, cuts = 0, mic: [String] = [], sound: [String] = [], secure = false, done: [(String, String)] = []
+                let w: Wire, b: Brain, t: OpenTalk
+                init(_ r: [[String]], _ s: Snapshot, delay: UInt64 = 0) {
+                    w = Wire(r); w.strict = true; w.delay = delay; b = SelfTest.brain(w, s); t = OpenTalk(brain: b, hud: b.hud)
+                    b.openNote = { [unowned self] in self.t.note }
+                    t.openEar = { [unowned self] in self.open = true }; t.closeEar = { [unowned self] in self.open = false }; t.cutEar = { [unowned self] _ in self.cuts += 1 }
+                    t.others = { [unowned self] in (self.mic, self.sound) }; t.secure = { [unowned self] in self.secure }
+                    b.onDone = { [unowned self] q, _, _, _, h in self.done.append((q, h)); self.t.ended(h) }
+                    b.onRunning = { [unowned self] on in if !on { self.t.free() } }
+                    let snap = s; b.runner.testScreen = snap; b.runner.exec.postTo = nil
+                }
+                /// As the microphone gives it: the words, then the end.
+                func say(_ x: String, sure: Double = 0.9) { b.snapTask = Task { [b] in b.runner.testScreen! }; t.final(x, sure: sure) }
+                func wait(_ s: Double = 4, _ f: () -> Bool) async -> Bool { let e = Date().addingTimeInterval(s); while Date() < e { if f() { return true }; try? await Task.sleep(nanoseconds: 5_000_000) }; return f() }
+                var idle: Bool { !b.running && t.line.isEmpty }
+            }
+            let mail = screen([el(1, "button", "Send"), el(2, "textarea", "Message")])
+            func send() -> [String] { reply("click e1\nsay \"Sent.\"", id: "s\(Int.random(in: 0...99999))") }
+            func pressed(_ r: Room) -> Bool { r.b.runner.exec.trace.contains { $0.contains("click") } }
+
+            var r = Room([reply("key down\nsay \"One.\"", id: "o1"), reply("key up\nsay \"Two.\"", id: "o2")], a)
+            try? r.t.open(); check(r.open && r.b.openMic, "open: the microphone is on")
+            r.say("go down in the list"); _ = await r.wait { r.done.count == 1 && r.idle }
+            check(r.open && r.t.isOpen, "it stays open after a request")
+            r.say("and now go up again"); _ = await r.wait { r.done.count == 2 && r.idle }
+            check(r.done.map(\.1) == ["done", "done"] && r.w.sent.count == 2 && (r.w.sent[1]["messages"] as! [Any]).count == 3 && r.w.refused.isEmpty, "the second request knows the first: \(r.done) \(r.w.sent.count) \(r.w.refused)")
+            check("\(r.w.sent[0]["messages"]!)".contains("only this one command: ignore") && !"\(r.w.sent[0]["system"]!)".contains("command: ignore"), "the note about other talk is in the request only")
+            r.t.close("tap"); check(!r.open && !r.b.openMic, "closed: the microphone is off")
+            r.t.final("go down once more", sure: 1); check(r.w.sent.count == 2, "no request after the close")
+
+            // In a row, and in order
+            r = Room([reply("key down\nsay \"One.\"", id: "q1"), reply("key down\nsay \"Two.\"", id: "q2"), reply("key down\nsay \"Three.\"", id: "q3")], a, delay: 8_000_000)
+            try? r.t.open(); r.say("do the first thing"); _ = await r.wait { r.b.running }
+            r.say("open the second page"); r.say("read the third page"); check(r.t.line.count == 2, "two wait")
+            _ = await r.wait { r.done.count == 3 && r.idle }
+            check(r.done.map(\.0) == ["do the first thing", "open the second page", "read the third page"] && r.done.allSatisfy { $0.1 == "done" }, "the line keeps its order: \(r.done)")
+            // "No, ..." changes the task and empties the line
+            r = Room([reply("key down\nkey down\nkey down\nsay \"One.\"", id: "n1"), reply("key up\nsay \"Two.\"", id: "n2")], a, delay: 15_000_000)
+            try? r.t.open(); r.say("go down in the list"); _ = await r.wait { !r.b.runner.exec.trace.isEmpty }
+            r.say("read the third page"); r.say("no the other one"); _ = await r.wait { r.done.last?.0 == "no the other one" && r.idle }
+            check(r.done.last?.1 == "done" && !r.done.contains { $0.0 == "read the third page" } && r.w.refused.isEmpty, "no: the task changes: \(r.done) \(r.w.refused)")
+            // "Stop" works before the sentence is over, and nothing that waits starts
+            r = Room([reply("key down\nkey down\nkey down\nsay \"One.\"", id: "p1")], a, delay: 90_000_000)
+            try? r.t.open(); r.say("go down in the list"); _ = await r.wait { !r.b.runner.exec.trace.isEmpty }; r.say("read the third page")
+            r.t.partial("stop"); let t1 = Date(); _ = await r.wait { r.t.tick(); return !r.b.running }
+            check(Date().timeIntervalSince(t1) < 0.7 && r.t.line.isEmpty && r.t.isOpen, "stop works at once: \(Date().timeIntervalSince(t1))")
+            r.say("stop"); try? await Task.sleep(nanoseconds: 100_000_000); check(r.w.sent.count == 1 && r.done.map(\.1) == ["stopped"], "after stop nothing starts: \(r.done)")
+
+            // Sending needs a yes
+            func asks(_ f: (Room) -> Void) async -> (Bool, String, Room) {
+                let r = Room([send(), reply("say \"Fine.\"", id: "f1")], mail); try? r.t.open(); r.say("send this message please")
+                let asked = await r.wait { r.b.runner.asking }; check(asked, "it asks before it sends")
+                try? await Task.sleep(nanoseconds: 350_000_000)            // longer than the countdown of these tests
+                check(!pressed(r) && r.b.running, "nothing is sent while the question waits")
+                f(r); _ = await r.wait { r.idle }; return (pressed(r), r.done.first?.1 ?? "", r)
+            }
+            var x = await asks { $0.b.runner.answer(true) }; check(x.0 && x.1 == "done", "a tap sends: \(x.0) \(x.1)")
+            x = await asks { $0.say("Yes, send it.") }; check(x.0, "a clear yes sends")
+            x = await asks { $0.say("no") }; check(!x.0 && x.1 == "stopped", "no does not send: \(x.1)")
+            x = await asks { $0.t.close("esc") }; check(!x.0 && x.1 == "stopped", "a close does not send: \(x.1)")
+            x = await asks { $0.say("yes", sure: 0.3); check($0.b.runner.asking, "an unsure yes does not send"); $0.say("yes and then he said that"); check($0.b.runner.asking && $0.t.line.count == 1, "a sentence with yes is no yes"); $0.b.runner.answer(false) }; check(!x.0, "unsure: not sent")
+            do {
+                let r = Room([send()], mail); r.sound = ["com.google.Chrome.helper"]; try? r.t.open(); r.say("send this message please"); _ = await r.wait { r.b.runner.asking }
+                r.say("yes"); try? await Task.sleep(nanoseconds: 100_000_000); check(r.b.runner.asking && !pressed(r), "a yes while the Mac plays sound does not send")
+                r.b.runner.answer(true); _ = await r.wait { r.idle }; check(pressed(r), "a tap counts also with sound")
+            }
+            do {
+                let r = Room([send()], mail); r.b.runner.askSeconds = 0.3; try? r.t.open(); r.say("send this message please"); _ = await r.wait { r.b.runner.asking }; _ = await r.wait { r.idle }
+                check(!pressed(r) && r.done.first?.1 == "stopped", "no answer: not sent")
+            }
+            do {        // the key held, as before: a countdown and no question
+                let r = Room([send()], mail); r.b.final("send this message please"); _ = await r.wait { r.idle && r.done.count == 1 }
+                check(pressed(r) && !r.b.runner.asking, "outside a session the countdown is as before"); check(!"\(r.w.sent[0]["messages"]!)".contains("command: ignore"), "and no note")
+            }
+            // Talk that is not for Tayyar
+            r = Room((0..<5).map { reply("ignore", id: "i\($0)") }, a); try? r.t.open()
+            for i in 0..<3 { r.say("and the weather is nice today \(i)"); _ = await r.wait { r.done.count == i + 1 && r.idle } }
+            check(r.done.allSatisfy { $0.1 == "ignored" } && r.b.past.isEmpty && r.b.runner.exec.trace.isEmpty && r.t.isOpen, "other talk does nothing: \(r.done)")
+            r.say("and more talk of the same kind"); _ = await r.wait { !r.t.isOpen }; check(!r.open, "four in a row close it")
+            r = Room([reply(nil, text: "ignore", stop: "end_turn")], a); try? r.t.open(); r.say("and the weather is nice"); _ = await r.wait { r.done.count == 1 }; check(r.done.first?.1 == "ignored", "ignore as plain text")
+            // What closes it
+            func closes(_ what: String, _ f: (Room) -> Void) async { let r = Room([], a); r.t.idle = 0.3; try? r.t.open(); f(r); let ok = await r.wait(3) { r.t.tick(); return !r.t.isOpen }; check(ok && !r.open, "\(what) closes it") }
+            await closes("quiet") { _ in }
+            await closes("a call") { $0.t.idle = 60; $0.mic = ["us.zoom.xos"] }
+            await closes("a password field") { $0.t.idle = 60; $0.secure = true }
+            r = Room([], a); r.mic = ["us.zoom.xos"]; check((try? r.t.open()) == nil && !r.open, "it does not open in a call")
+            check(Others.isCall("us.zoom.xos") && Others.isCall("com.google.Chrome.helper") && !Others.isCall("com.apple.CoreSpeech") && !Others.isCall("com.obsproject.obs-studio"), "what a call is")
+            // The end of a request
+            r = Room([], a); try? r.t.open(); r.t.silence = 0.3; r.t.partial("scroll to the"); r.b.dropSpec(); let t2 = Date(); _ = await r.wait { r.t.tick(); return r.cuts > 0 }
+            check(Date().timeIntervalSince(t2) > 1, "an open sentence gets more time"); r.t.close("tap")
+            for (s, run, w) in [("Stop.", true, OpenTalk.Way.stop), ("no", true, .stop), ("No, the other one", true, .steer), ("actually make it blue", true, .steer), ("open Notes", true, .next), ("open Notes", false, .run), ("now make it bigger", true, .next), ("nothing else", true, .next)] { check(OpenTalk.way(s, running: run) == w, "way of \(s)") }
+        }
         // Text only
         do {
             let w = Wire([reply(nil, text: "It is Tuesday.", stop: "end_turn")])

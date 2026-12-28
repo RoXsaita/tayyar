@@ -184,6 +184,7 @@ struct Panel: View {
                     pick("Countdown before it sends or deletes", m.bind("countdownSeconds", \.countdownSeconds), [("2 seconds", 2.0), ("3 seconds", 3.0), ("5 seconds", 5.0)])
                 }.card()
                 VStack(spacing: 11) {
+                    flip("A tap keeps Tayyar open", m.bind("stayOpen", \.stayOpen)); Divider()
                     flip("Start before I finish talking", m.bind("early", \.early)); Divider()
                     flip("Run simple commands without AI", m.bind("instant", \.instant)); Divider()
                     flip("Read answers aloud", m.bind("speak", \.speak)); Divider()

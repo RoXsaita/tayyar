@@ -94,6 +94,9 @@ struct LineReader {
     var opened: String?                     // the app that was opened while the user still talked
     var warmAt = Date.distantPast
     var maxRounds = 24
+    /// An open session: the microphone stays open, so the words can also come from somebody else.
+    var openMic = false, typed = false, openNote: () -> String = { "" }
+    private(set) var steering = false       // a new request waits until the old one has stopped
     var onDone: ((String, String, Double, Double, String) -> Void)?       // words, reply, seconds, cost, how
     var onAsk: (() -> Void)?
     var onRunning: ((Bool) -> Void)?
@@ -221,7 +224,7 @@ struct LineReader {
     }
 
     func takeSnapshot() {
-        if let t = runner.testScreen, runner.exec.postTo != nil { snapTask = Task { t }; return }      // a test never reads his windows
+        if let t = runner.testScreen { snapTask = Task { t }; return }      // a test never reads his windows
         if let f = NSWorkspace.shared.frontmostApplication { reader.wake(f) }
         let r = reader
         snapTask = Task { let s = await r.snapshot(); if !running { runner.learn(s) }; return s }      // "click Compose" is matched with the screen of now
@@ -278,11 +281,11 @@ struct LineReader {
     /// The words stood still for a moment: start the request now. Nothing runs until they are final.
     /// `last`: the key is up, so these are most probably all the words. In a long talk the early requests of the pauses are used up by then.
     func pause(_ t: String, last: Bool = false) {
-        guard !running, cfg.early, !t.isEmpty else { return }
+        guard !running, !steering, cfg.early, !t.isEmpty else { return }
         let a = instantAct(t)
         // Only "open <app>" and nothing else: an app in front can do no harm, so it does not wait for the final words.
-        if case .app(let n)? = a, !openTried { openEarly(n); return }
-        guard specCount < 5 || last, pendingWords != Brain.norm(t) else { return }
+        if case .app(let n)? = a, !openTried, !openMic { openEarly(n); return }
+        guard specCount < (openMic ? 2 : 5) || last, pendingWords != Brain.norm(t) else { return }
         guard t.split(separator: " ").count >= 2, a == nil else { return }
         specCount += 1
         begin(t)
@@ -309,7 +312,9 @@ struct LineReader {
 
     func instantAct(_ t: String) -> Instant.Act? {
         guard cfg.instant else { return nil }
-        let a = Instant.match(t, apps: Set(runner.exec.appIndex.keys), bundle: runner.front?.bundleIdentifier ?? "", els: runner.snap.els)
+        let b = Instant.match(t, apps: Set(runner.exec.appIndex.keys), bundle: runner.front?.bundleIdentifier ?? "", els: runner.snap.els)
+        // With an open microphone only harmless ones run without Claude's look at the words.
+        let a: Instant.Act? = { guard openMic, !typed, let b else { return b }; switch b { case .scroll, .volume, .stop: return b; default: return nil } }()
         return a == .again && !instant.canRepeat(Instant.plain(t)) ? nil : a
     }
 
@@ -330,8 +335,10 @@ struct LineReader {
         driver = Task {
             if running {                       // new words while a task runs: they steer it
                 Log.write("steer")
+                steering = true
                 old?.cancel()
                 await old?.value
+                steering = false
             }
             await drive(t)
         }
@@ -369,7 +376,7 @@ struct LineReader {
     func begin(_ t: String) {
         building?.cancel(); dropSpec()
         let st = snapTask
-        if Date().timeIntervalSince(lastUse) > cfg.keepSessionSeconds || tokens > cfg.keepSessionTokens { fresh() }
+        if Date().timeIntervalSince(lastUse) > cfg.keepSessionSeconds && !(openMic && !messages.isEmpty && Date().timeIntervalSince(lastUse) < 3600) || tokens > cfg.keepSessionTokens * (openMic ? 3 : 2) / 2 { fresh() }
         // The turn is made when the listing is there; the wrapper keeps the order.
         let words = Brain.norm(t)
         pendingWords = words
@@ -402,10 +409,11 @@ struct LineReader {
         if messages.isEmpty {
             let f = DateFormatter(); f.dateFormat = "EEEE d MMMM yyyy, HH:mm"; f.locale = Locale(identifier: "en_US")
             s += "Now: \(f.string(from: Date())). Browser: \(browserName).\n"
-            if !past.isEmpty { s += "Earlier today:\n" + past.suffix(4).map { "- user: \($0.0) | you: \($0.1)" }.joined(separator: "\n") + "\n" }
+            if !past.isEmpty { s += "Earlier today:\n" + past.suffix(openMic ? 10 : 4).map { "- user: \($0.0) | you: \($0.1)" }.joined(separator: "\n") + "\n" }
         }
         if !notes.isEmpty { s += "Since the last message: " + notes.suffix(6).joined(separator: " ") + "\n" }
         if let o = opened { s += "While the user talked, the app already opened \(o); do not open it again.\n" }
+        if openMic, !typed { s += openNote() }
         s += "[screen]\n" + (messages.isEmpty ? snap.listing : snap.update(since: shown)) + "\n[/screen]\n"
         if let ink = runner.exec.magic?.strokes, !ink.isEmpty { s += inkNote(ink, snap) }
         parts.append(["type": "text", "text": s])
@@ -603,6 +611,7 @@ struct LineReader {
                 reply = Brain.explain(e); how = "failed"; break
             }
             if let q = r.ask { reply = q; how = "ask"; break }
+            if r.ignored { how = "ignored"; break }
             // A click that changed nothing is not a success, whatever the model said. Look once more.
             if let s = r.said {
                 if r.clickedLast, !checked, !last, !runner.exec.dryRun {
@@ -640,6 +649,8 @@ struct LineReader {
         if how == "stopped" {
             if !Task.isCancelled { hud.show("■ Stopped", t, hideAfter: 2) }
             notes.append("The user stopped the last task before it was finished." + (runner.stopped ? " Do not go on with it unless the user asks." : ""))
+        } else if how == "ignored" {
+            hud.show("■ Not for me", t, hideAfter: 1.6)
         } else {
             let secsShown = max(2.5, min(14, Double(reply.count) / 14))
             hud.show((how == "failed" ? "✕ " : how == "ask" ? "? " : "✓ ") + reply, t, hideAfter: how == "ask" ? nil : secsShown)
@@ -649,7 +660,7 @@ struct LineReader {
         if how == "ask" { onAsk?() }
     }
 
-    struct LinesResult { var said: String?; var ask: String?; var error: Error?; var clickedLast = false }
+    struct LinesResult { var ignored = false; var said: String?; var ask: String?; var error: Error?; var clickedLast = false }
 
     /// Runs the lines of one reply as they arrive, then adds the reply to the conversation.
     func runLines(_ turn: Turn, words: String) async -> LinesResult {
@@ -685,7 +696,7 @@ struct LineReader {
                     let a0 = Date()
                     let out = try await runner.run(c)
                     Log.write(String(format: "  %@ (%.0f ms)", Brain.quiet(l), Date().timeIntervalSince(a0) * 1000))
-                    switch c { case .say(let s): res.said = s; case .ask(let s): res.ask = s; default: if c.isAction { res.clickedLast = runner.lastWasClick } }
+                    switch c { case .ignore: res.said = ""; res.ignored = true; case .say(let s): res.said = s; case .ask(let s): res.ask = s; default: if c.isAction { res.clickedLast = runner.lastWasClick } }
                     log[k, default: []].append(out == "OK" ? "ok: \(Brain.short(l))" : "ok: \(Brain.short(l)) -> \(out)")
                 } catch is Runner.UserStopped {
                     failed = true; stoppedByUser = true
@@ -725,6 +736,7 @@ struct LineReader {
         if stoppedByUser || Task.isCancelled { res.error = Runner.UserStopped(); return res }
         if r.stop == "refusal" { res.error = ToolFail("Claude declined this request."); fresh(); return res }
         if r.tools.isEmpty, text.isEmpty, r.stop == "max_tokens" { res.error = ToolFail("Claude's answer was cut off. Ask again."); return res }
+        if r.tools.isEmpty, openMic, text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "ignore" { res.said = ""; res.ignored = true; return res }
         if r.tools.isEmpty { res.said = Brain.firstLines(text.isEmpty ? "Done." : text) }
         return res
     }

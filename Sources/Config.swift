@@ -19,6 +19,7 @@ struct Config {
     var tapSilenceMs = 1000.0       // tap mode: stop listening after this much silence
     var fallbacks = true            // server-side refusal fallback
     var speak = false               // read answers aloud
+    var stayOpen = true             // a tap on the talk key opens a session that keeps listening; false: one request for each tap
     var talkKey = "right-command"    // hold-to-talk key: right-option | right-shift | right-command | fn
     var talkArmMs = 0.0             // the key must be held this long, alone, before listening starts (stops typing from starting it)
     var words: [String] = []        // names the user often says
@@ -37,7 +38,7 @@ struct Config {
         s("model", \.model); s("effort", \.effort); s("locale", \.locale); s("about", \.about)
         n("countdownSeconds", \.countdownSeconds); n("glideMs", \.glideMs); n("maxShotWidth", \.maxShotWidth)
         n("keepSessionSeconds", \.keepSessionSeconds); n("startAfterPauseMs", \.startAfterPauseMs); n("tapSilenceMs", \.tapSilenceMs)
-        b("dryRun", \.dryRun); b("early", \.early); b("instant", \.instant); b("fallbacks", \.fallbacks); b("speak", \.speak); b("titles", \.titles); b("arabic", \.arabic)
+        b("dryRun", \.dryRun); b("early", \.early); b("instant", \.instant); b("fallbacks", \.fallbacks); b("speak", \.speak); b("titles", \.titles); b("arabic", \.arabic); b("stayOpen", \.stayOpen)
         if let v = d["talkKey"] as? String, TalkKey(v) != nil { c.talkKey = v }
         if let v = d["talkArmMs"] as? Double { c.talkArmMs = max(0, min(v, 600)) }
         if let v = d["words"] as? [String] { c.words = v }

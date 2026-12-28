@@ -17,6 +17,8 @@ import SwiftUI
     let esc = EscWatch()
     let typeBox = TypeBox()
     let firstKey = FirstKey()
+    var ear: OpenEar!, talk: OpenTalk!, talkTimer: Timer?       // the open session
+    let pill = PillClick()
     let voice = AVSpeechSynthesizer()
     var status: NSStatusItem!
     var window: NSWindow?
@@ -32,21 +34,27 @@ import SwiftUI
         ("Opus 5.5 (slower)", "claude-opus-5-5"),
     ]
 
+    /// --taptest: no key watcher, no microphone, nothing to see and nothing kept.
+    var test = false
+
     func applicationDidFinishLaunching(_ n: Notification) {
         let stage = Stage()
+        if test { stage.panel?.alphaValue = 0; cfg = Config(); cfg.dryRun = true }
         hud = HUD(stage: stage); exec = Executor(cfg: cfg); magic = Magic(stage: stage, hud: hud); exec.magic = magic
         runner = Runner(exec: exec, reader: reader, hud: hud)
         exec.holder.onChange = { [weak self] k in self?.magic.held(k.map { (prettyKeys($0.name), $0.until) }) }
         brain = Brain(cfg: cfg, runner: runner, reader: reader, hud: hud)
         model = Model(cfg)
         model.changed = { [weak self] c in self?.apply(c) }
-        brain.onRunning = { [weak self] on in self?.magic.working(on); if !on { self?.magic.clearInk(after: 1) } ; self?.icon() }
+        brain.onRunning = { [weak self] on in self?.magic.working(on); if !on { self?.magic.clearInk(after: 1) } ; self?.icon(); if !on { self?.talk?.free() } }
         brain.onDone = { [weak self] words, reply, s, cost, how in
             guard let self else { return }
+            defer { self.talk.ended(how) }
+            if how == "ignored" || self.test { return }                     // talk that was not for Tayyar is not kept
             self.model.add(Past(at: Date(), words: words, reply: reply, seconds: s, cost: cost, how: how))
             if self.cfg.speak, how != "instant", how != "stopped" { self.speak(reply) }
         }
-        brain.onAsk = { [weak self] in guard let self, !self.listening else { return }; self.tapMode = true; self.startListening(); self.tapMode = true }
+        brain.onAsk = { [weak self] in guard let self, !self.listening, !self.talk.isOpen else { return }; self.tapMode = true; self.startListening(); self.tapMode = true }
         brain.canAct = { [weak self] in
             guard let self else { return (false, "") }
             if !AXIsProcessTrusted() { self.showWindow("Setup"); return (false, "Allow Accessibility for Tayyar.") }
@@ -54,9 +62,11 @@ import SwiftUI
             return (true, "")
         }
         runner.isListening = { [weak self] in guard let self else { return false }; return self.listening || !self.listener.finished }
+        makeTalk()
         makeListener()
         makeMenu()
 
+        if test { return }
         hotkey.onDown = { [weak self] in self?.hotDown() }
         hotkey.onUp = { [weak self] in self?.hotUp() }
         hotkey.onType = { [weak self] in self?.typeInstead() }
@@ -85,7 +95,7 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 3.6.5 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.7 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
@@ -108,16 +118,69 @@ import SwiftUI
         listener.second = cfg.arabic && cfg.locale.hasPrefix("en")
         if listener.second { Ears.shared.start() }
         listener.prepare()
+        ear?.close()
+        ear = OpenEar(locale: cfg.locale)
+        ear.hints = { [weak self] in self?.hints() ?? [] }
+        ear.onText = { [weak self] t, final, sure in if final { Log.write(String(format: "open words: %d, sure %.2f", t.split(separator: " ").count, sure)); self?.talk.final(t, sure: sure) } else { self?.talk.partial(t) } }
+        ear.onLevel = { [weak self] v in self?.hud.level(v) }
+        ear.onLost = { [weak self] in self?.talk.close("microphone"); self?.hud.show("✕ Microphone", "It went away. Tap to open Tayyar again.", hideAfter: 5) }
+        if cfg.stayOpen { ear.prepare() }
+    }
+
+    func makeTalk() {
+        talk = OpenTalk(brain: brain, hud: hud)
+        runner.yesKey = talkLabel; hud.closeHint = "Tap \(talkLabel) to close"
+        brain.openNote = { [weak self] in self?.talk.note ?? "" }
+        talk.openEar = { [weak self] in try self?.ear.open() }
+        talk.closeEar = { [weak self] in self?.ear.close() }
+        talk.cutEar = { [weak self] q in self?.ear.cut(quiet: q) }
+        talk.others = { Others.now() }
+        talk.onChange = { [weak self] on in
+            guard let self else { return }
+            self.talkTimer?.invalidate(); self.talkTimer = nil
+            self.hud.micOpen = Mic.shared.isOpen; self.icon(); self.pill.off()
+            guard on else { return }
+            self.talkTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.typeBox.isOpen { self.talk.touch() }
+                self.talk.tick()
+                self.hud.micOpen = Mic.shared.isOpen
+                // A click on the pill opens the typing card. Never while a task runs: Tayyar's own clicks must go through.
+                if self.talk.isOpen, !self.brain.running, !self.typeBox.isOpen, !self.test { self.pill.on(self.hud.place) } else { self.pill.off() }
+            } }
+        }
+        pill.click = { [weak self] in self?.typeInstead() }
+        let ws = NSWorkspace.shared.notificationCenter
+        for n in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification] {
+            ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.talk.close("sleep") } }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.talk.close("lock") } }
+    }
+
+    /// A tap on the talk key. Closed: open a session. Open: the answer yes when a question waits, else close.
+    func tapTalk() {
+        if runner.asking { runner.answer(true); return }
+        if talk.isOpen { talk.close("tap"); return }
+        voice.stopSpeaking(at: .immediate)
+        magic.clearInk()
+        do { try talk.open() } catch {
+            let why = (error as? ToolFail)?.msg ?? (error as? Mic.Why)?.words ?? "It did not start. Try again."
+            Log.write("open session failed: \(error)")
+            hud.show("✕ Microphone", why, hideAfter: 5)
+            if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
+        }
     }
 
     func apply(_ c: Config) {
-        let speech = c.locale != cfg.locale || c.arabic != cfg.arabic, m = c.model != cfg.model || c.about != cfg.about || c.words != cfg.words
+        let speech = c.locale != cfg.locale || c.arabic != cfg.arabic || c.stayOpen != cfg.stayOpen, m = c.model != cfg.model || c.about != cfg.about || c.words != cfg.words
         cfg = c
+        if speech || !c.stayOpen { talk.close("settings") }
         exec.dryRun = c.dryRun; exec.glideMs = c.glideMs
         runner.countdownSeconds = c.countdownSeconds
         brain.cfg = c
         if m && !brain.running { brain.fresh() }
         esc.talk = TalkKey(c.talkKey) ?? esc.talk
+        runner.yesKey = talkLabel; hud.closeHint = "Tap \(talkLabel) to close"
         if speech { makeListener() }
         makeMenu()
     }
@@ -125,7 +188,7 @@ import SwiftUI
     // MARK: menu and window
 
     func icon() {
-        status?.button?.image = Brand.menuIcon(listening: listening, working: brain.running)
+        status?.button?.image = Brand.menuIcon(listening: listening || talk?.isOpen == true, working: brain.running)
         status?.button?.setAccessibilityLabel("Tayyar")
     }
 
@@ -135,6 +198,7 @@ import SwiftUI
         let menu = NSMenu()
         func add(_ t: String, _ a: Selector?, _ k: String = "") { let i = menu.addItem(withTitle: t, action: a, keyEquivalent: k); if a != nil { i.target = self } }
         add("Hold \(talkLabel) and talk", nil)
+        if cfg.stayOpen { add("Tap \(talkLabel): Tayyar stays open for more requests", nil) }
         add("Esc Esc stops it", nil)
         menu.addItem(.separator())
         add("Type a request…   ⌃⌥⌘T", #selector(typeInstead))
@@ -187,6 +251,8 @@ import SwiftUI
     }
     func typed(_ t: String) {
         lastText = t
+        if talk.isOpen { talk.take(t, typed: true); return }
+        brain.typed = true
         hud.take(t)
         brain.final(t)
     }
@@ -234,6 +300,7 @@ import SwiftUI
     func talkKey(_ down: Bool) {
         if down {
             chord = false; keyAt = Date()
+            if talk.isOpen || runner.asking { return }              // it listens already
             if listening && tapMode { stopTap = true; return }
             stopTap = false
             pressAt = Date(); tapMode = false
@@ -247,14 +314,20 @@ import SwiftUI
                 }
             }
         } else {
+            if talk.isOpen || runner.asking {
+                // A tap says yes or closes. After a longer press the request is over now, with no wait for the silence.
+                if chord { return }
+                if Date().timeIntervalSince(keyAt) < 0.3 { tapTalk() } else { talk.cut(quiet: false) }
+                return
+            }
             if let t = armTimer, t.isValid {              // let go before the arm time: a tap, unless it was a chord
                 t.invalidate()
-                if !chord && !secure && Date().timeIntervalSince(keyAt) < 0.3 { startListening(warm: false); tapped() }
+                if !chord && !secure && Date().timeIntervalSince(keyAt) < 0.3 { if cfg.stayOpen { tapTalk() } else { startListening(warm: false); tapped() } }
                 return
             }
             if stopTap { stopTap = false; stopListening(); return }
             if chord { cancelChord(); return }
-            if Date().timeIntervalSince(keyAt) < 0.3 { if secure { cancelChord() } else { tapped() } } else { stopListening() }
+            if Date().timeIntervalSince(keyAt) < 0.3 { if secure { cancelChord() } else if cfg.stayOpen { listener.cancel(); endListening(); tapTalk() } else { tapped() } } else { stopListening() }
         }
     }
 
@@ -268,6 +341,7 @@ import SwiftUI
     func quietCard() { if brain.running { hud.show("◆ Thinking", runner.heard) } else { hud.hide() } }
 
     func hotDown() {
+        if talk.isOpen || runner.asking { tapTalk(); return }
         if listening && tapMode { stopListening(); return }
         pressAt = Date(); tapMode = false
         startListening()
@@ -288,6 +362,7 @@ import SwiftUI
     }
 
     func startListening(warm: Bool = true) {
+        brain.typed = false
         voice.stopSpeaking(at: .immediate)
         lastText = ""; lastChange = Date()
         listener.words = hints()
@@ -352,16 +427,20 @@ import SwiftUI
 
     /// The user clicked or typed while Tayyar works: the Mac is theirs.
     func tookOver(_ how: String) {
+        if typeBox.isOpen { return }                      // he types a request
         // In a countdown he reads the text. A click or a key means that he wants to change it, so nothing is sent.
         if runner.countdownActive, !listening { Log.write("the user took over in the countdown (\(how))"); runner.countdownStopped = true; return }
         guard brain.running, !listening, !runner.countdownActive, Date().timeIntervalSince(brain.wordsAt) > 0.4 else { return }
         Log.write("the user took over (\(how))")
+        talk.clear()
         brain.stopAll()
         hud.show("■ You took over", "", hideAfter: 1.8)
     }
 
     func escPressed() {
         if runner.countdownActive { runner.countdownStopped = true; return }
+        if typeBox.isOpen { return }                      // Esc closes the typing card first
+        if talk.isOpen { talk.close("esc"); lastEsc = Date(); return }       // a second Esc stops the task too
         if Date().timeIntervalSince(lastEsc) < 0.7 {
             listener.cancel(); endListening(); voice.stopSpeaking(at: .immediate)
             brain.stopAll()
@@ -476,6 +555,28 @@ if l == "keep" { let d = b.runner.ownDraft; b.runner.kept = d; continue }
             w.layoutIfNeeded(); try? await Task.sleep(nanoseconds: 500_000_000)
             let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2]))
+        case "--others": let o = Others.now(); print("call: \(o.mic)  sound: \(o.sound)")
+        case "--taptest":
+            // The talk key of the real app, with a sound file as the microphone and a made-up Claude.
+            let a = App(); a.test = true; a.applicationDidFinishLaunching(Notification(name: .init("x")))
+            a.ear.file = URL(fileURLWithPath: args[2])
+            a.runner.testScreen = SelfTest.screen([SelfTest.el(1, "button", "Compose")]); a.brain.canAct = { (true, "") }
+            var asked: [String] = [], n = 0
+            a.brain.transport = { d in
+                let m = (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["messages"] as? [[String: Any]] ?? []
+                let c = m.last?["content"] as? [[String: Any]] ?? []; asked.append((c.last?["text"] as? String ?? "").replacingOccurrences(of: "The user says: ", with: ""))
+                n += 1; let r = SelfTest.reply("key down\nsay \"Done.\"", id: "t\(n)")
+                return AsyncThrowingStream { s in Task { for l in r { try? await Task.sleep(nanoseconds: 30_000_000); s.yield(l) }; s.finish() } }
+            }
+            func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+            @MainActor func tap() async { a.talkKey(true); await nap(0.09); a.talkKey(false); await nap(0.05) }
+            @MainActor func state(_ w: String) { print("\(w): open \(a.talk.isOpen), sound on \(a.ear.isOpen), old listener on \(a.listening), microphone \(Mic.shared.isOpen), card \(a.hud.state), requests \(asked)") }
+            await nap(2); state("start"); await tap(); state("tap"); await nap(17.5); state("after five sentences")
+            await tap(); await nap(0.3); state("second tap"); let k = asked.count; await nap(3); print("requests after the close: \(asked.count - k)")
+            await tap(); await nap(1); state("open again"); a.escPressed(); await nap(0.2); state("Esc")
+            await tap(); a.chord = true; await nap(0.3); state("open"); a.talkKey(true); a.chord = true; a.talkKey(false); state("Command+C leaves it open"); a.talk.close("test"); state("end")
+        case "--judge": await OpenTalk.judge(args[2])
+        case "--open": await OpenEar.test(args[2])
         case "--mictest": Log.echo = true; await Listener.micTest()
         case "--languages":
             print(await Listener.languages(["en-US", "en-GB", "ar-SA"]))

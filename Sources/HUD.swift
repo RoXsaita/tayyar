@@ -26,6 +26,32 @@ struct Step {
     private(set) var state: State = .ready
     private(set) var visible = false
     var countdownSeconds = 3.0
+    /// An open session: the card stays, at the bottom, and is never hidden. When nothing happens it says that Tayyar listens.
+    var stay = false { didSet { if stay != oldValue { wide = 0; if stay { if state != .working || !visible { hide() } else { relayout() } } } } }
+    /// The microphone is open now. The sign follows the microphone itself, and not a state of the card.
+    var micOpen = false { didSet { if micOpen != oldValue { sign() } } }
+    var closeHint = ""
+    private let mic = CALayer()
+    private func sign() {
+        guard stage != nil else { return }
+        if mic.sublayers == nil {
+            still {
+                mic.bounds = CGRect(x: 0, y: 0, width: 36, height: 36); mic.cornerRadius = 18; mic.backgroundColor = Brand.white
+                mic.borderWidth = 2; mic.borderColor = Brand.ink; mic.opacity = 0
+                let g = Brand.symbol("mic.fill", 17, Brand.ink); g.position = CGPoint(x: 18, y: 18); mic.addSublayer(g)
+                card.addSublayer(mic)
+            }
+        }
+        still { mic.position = CGPoint(x: size.width + 26, y: size.height / 2) }
+        mic.ease("opacity", to: Float(micOpen ? 1 : 0), 0.12)
+    }
+    /// The place of the card on the screen, from the top left.
+    var place: CGRect { CGRect(x: card.position.x - size.width / 2, y: card.position.y - size.height / 2, width: size.width, height: size.height) }
+    /// Words that come while a step runs or a question waits: they go on the small line, and the card stays as it is.
+    func aside(_ words: String) {
+        guard !headless, visible, state != .listening else { return }
+        lastSub = words; relayout()
+    }
     var canType = false                // a tap started the listening, so the first letter you type opens the typing card
 
     private let card = CALayer(), clip = CALayer(), frameLine = CAShapeLayer(), drain = CALayer()
@@ -139,7 +165,9 @@ struct Step {
 
     func hide() {
         hideWork?.cancel(); question = ""; waiting = nil
-        guard !headless, visible else { return }
+        guard !headless else { return }
+        if stay { step = nil; clearTrail(); present(.listening, "", ""); return }
+        guard visible else { return }
         visible = false; step = nil
         clearTrail()
         let y = card.position.y
@@ -165,7 +193,7 @@ struct Step {
         if s != .listening { waiting = nil }
 
         // The tile
-        let big: CGFloat = s == .countdown ? 76 : s == .listening ? 64 : 52
+        let big: CGFloat = s == .countdown ? 76 : s == .listening && !stay ? 64 : 52
         let rtl = Brand.rtl(text.isEmpty ? under : text) ?? false
         switch s {
         case .listening: tile.set(.bars, size: big, rtl: rtl)
@@ -219,10 +247,10 @@ struct Step {
         let s = state, live = s == .listening
         let ts = tile.size, pad: CGFloat = live ? 18 : 14, gap: CGFloat = 16
         let empty = live && lastMain.isEmpty
-        let hint = canType ? "Talk, or type" : question.isEmpty ? "Talk now" : "Your answer…"
+        let hint = stay && question.isEmpty ? "Listening" : canType ? "Talk, or type" : question.isEmpty ? "Talk now" : "Your answer…"
         let text = empty ? hint : lastMain
         let long = !live && (text.count > 74)
-        let font = Brand.font(live ? 25 : long ? 17 : s == .countdown ? 21 : 18, bold: !long)
+        let font = Brand.font(live ? (stay ? 21 : 25) : long ? 17 : s == .countdown ? 21 : 18, bold: !long)
         let maxW: CGFloat = live ? 400 : long ? 430 : 330
         let rtl = Brand.rtl(lastMain) ?? Brand.rtl(question) ?? false
         let lines = live ? 3 : long ? 9 : 2
@@ -230,7 +258,7 @@ struct Step {
 
         // The width grows in few steps, so the card does not tremble with each word.
         var textW = maxW
-        if live { textW = empty && question.isEmpty ? plan.width + 6 : max(wide, plan.width <= 236 ? 240 : maxW); if !empty { wide = textW } }
+        if live { textW = empty && question.isEmpty ? max(plan.width + 6, stay ? 190 : 0) : max(wide, plan.width <= 236 ? 240 : maxW); if !empty { wide = textW } }
         let color = empty ? Brand.pale : textColor
         let fresh = first || moved || (live && empty != wasEmpty)
         wasEmpty = empty
@@ -245,7 +273,7 @@ struct Step {
         } else if !head.text.isEmpty { head.set("", Brand.font(15), Brand.pale, width: textW, maxLines: 1, rtl: false, fresh: true) }
 
         // The small line: what you said, or what to press.
-        let small = live ? "" : lastSub
+        let small = live ? (stay && empty && question.isEmpty ? closeHint : "") : lastSub
         let subFont = Brand.font(14), sh: CGFloat = small.isEmpty ? 0 : Words.lineHeight(subFont)
         let subW = min(textW, small.isEmpty ? 0 : (Words.plan(small.replacingOccurrences(of: "\n", with: " "), subFont, width: 9999, rtl: false).width + 2).rounded(.up))
         still {
@@ -263,12 +291,13 @@ struct Step {
 
         // Place: the middle while you talk, the bottom while it works.
         let u = stage.usable
-        var at = live ? CGPoint(x: u.midX, y: u.midY) : CGPoint(x: u.midX, y: u.maxY - 26 - h / 2)
+        var at = live && !stay ? CGPoint(x: u.midX, y: u.midY) : CGPoint(x: u.midX, y: u.maxY - 26 - h / 2)
         if s == .countdown, let k = keepClear { at = HUD.spot(at, CGSize(width: w, height: h), k, in: u) }
         let new = CGSize(width: w.rounded(), height: h.rounded())
         func move(_ l: CALayer, _ key: String, _ p: Any) { if first { still { l.setValue(p, forKeyPath: key) } } else { l.spring(key, to: p, damping: 27, stiffness: 360) } }
         for l in [card, clip] { move(l, "bounds.size", NSValue(size: new)) }
         still { clip.position = .zero }
+        if mic.superlayer != nil { move(mic, "position", NSValue(point: CGPoint(x: new.width + 26, y: new.height / 2))) }
         move(tile.layer, "position", NSValue(point: CGPoint(x: tileX, y: ty)))
         still {
             frameLine.frame = CGRect(origin: .zero, size: new)

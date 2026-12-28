@@ -14,7 +14,7 @@ final class Listener {
     private(set) var lastText = ""
     private(set) var finished = true
 
-    private final class Session {
+    final class Session {
         let transcriber: DictationTranscriber
         let analyzer: SpeechAnalyzer
         var format: AVAudioFormat?

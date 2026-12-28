@@ -24,6 +24,7 @@ enum Cmd: Equatable {
     case confirm(String)
     case ask(String)
     case say(String)
+    case ignore                          // open microphone: the words were not for Tayyar
 
     /// Reads one line. Throws a reason that the model can use.
     static func parse(_ line: String) throws -> Cmd {
@@ -90,6 +91,7 @@ enum Cmd: Equatable {
         case "confirm": return .confirm(try needText())
         case "ask": return .ask(try needText())
         case "say": return .say(try needText())
+        case "ignore": return .ignore
         default: throw ToolFail("There is no command \(verb).")
         }
     }
@@ -113,7 +115,7 @@ enum Cmd: Equatable {
 
     /// Only these may leave the screen as it was.
     var isAction: Bool {
-        switch self { case .find, .read, .look, .point, .confirm, .ask, .say: return false; default: return true }
+        switch self { case .find, .read, .look, .point, .confirm, .ask, .say, .ignore: return false; default: return true }
     }
 }
 
@@ -193,6 +195,12 @@ enum Guard {
     var isListening: () -> Bool = { false }       // the user is talking: a countdown waits
     var countdownSeconds = 3.0
     var countdownActive = false, countdownStopped = false
+    /// An open microphone can hear a wrong word, so there a step that needs a countdown waits for a yes.
+    var askFirst = false, askSeconds = 20.0
+    private(set) var asking = false
+    private var yes = false
+    func answer(_ ok: Bool) { guard asking else { return }; if ok { yes = true } else { countdownStopped = true } }
+    var yesKey = "right ⌘"
     var onCountdown: (() -> Void)?                // tests
     var testFocus: (() -> ScreenReader.Focus?)?   // tests
     var heard = ""
@@ -321,6 +329,23 @@ enum Guard {
         defer { countdownActive = false; hud.keepClear = nil }
         let app = exec.dryRun ? nil : front?.processIdentifier
         if wrote, let app { hud.keepClear = await reader.focus(pid: app)?.frame }      // the card must not cover the text that he reads now
+        if askFirst {
+            asking = true; yes = false
+            defer { asking = false }
+            hud.show("? \(what)?", "Tap \(yesKey) or say yes. Esc stops it.")
+            let t0 = Date()
+            while !yes {
+                if countdownStopped || stopped || Task.isCancelled { Log.write("the answer was no"); throw UserStopped() }
+                if Date().timeIntervalSince(t0) > askSeconds { Log.write("no answer"); throw UserStopped() }
+                try? await Task.sleep(nanoseconds: 40_000_000)
+            }
+            if countdownStopped || stopped || Task.isCancelled { throw UserStopped() }
+            if let app, front?.processIdentifier != app { throw ToolFail("Another app came to the front while Tayyar waited for the yes, so nothing was done.") }
+            wrote = false
+            Log.write("the answer was yes")
+            hud.show("◆ \(what)", heard)
+            return
+        }
         hud.countdownSeconds = countdownSeconds
         var t0 = Date()
         var shown = -1
@@ -433,7 +458,7 @@ enum Guard {
         // Space was checked for the thing that has the focus now. A click can move the focus, so space goes up first.
         if case .click = c { holder.release([49]) }
         switch c { case .hold, .release, .wait, .look: break; default: holdChecked = nil }      // the focus may have moved
-        if exec.postTo != nil, !Runner.withKeysDown(c) { switch c { case .say, .ask: break; default: throw ToolFail("Only keys work in this test.") } }
+        if exec.postTo != nil, !Runner.withKeysDown(c) { switch c { case .say, .ask, .ignore: break; default: throw ToolFail("Only keys work in this test.") } }
         if c.isAction, !Runner.keepsDraft(c) { ownDraft = nil }
         if c.isAction { if case .wait = c {} else { cutShort = false } }
         if c.isAction {
@@ -586,7 +611,7 @@ enum Guard {
             armed = what
             if Guard.kind(what) == "send" { sending = what }
             return "OK, the countdown runs right before the next step that is not writing."
-        case .ask, .say: return "OK"
+        case .ask, .say, .ignore: return "OK"
         }
     }
 

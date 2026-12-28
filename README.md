@@ -63,3 +63,17 @@ Ideas, not code, from open source projects: Tandem (`Piyusinha/open-skydive-alte
 - `"arabic": false` in `~/.config/tayyar/config.json` switches the second listener off. `true`, or no line, switches it on.
 
 The letters are IBM Plex Sans Arabic, SIL Open Font License (`Resources/fonts/IBM-Plex-Sans-Arabic-OFL.txt`).
+
+## Open session (3.7)
+
+Tap the talk key (right Command): the pill opens at the bottom and stays open. Say one request after the other, with no key.
+
+- About 1.2 seconds of silence end a request. A request that comes while a task runs waits in a line of at most three.
+- "Stop" stops the task. "No, ..." or "wait, ..." changes it.
+- The pill closes with a tap, with Esc, after 60 seconds without a request, when a call app uses the microphone, when the screen locks or the Mac sleeps, in a password field, and after four pieces of talk in a row that were not for Tayyar. The white microphone sign next to the pill shows as long as the microphone is open.
+- A step that had a 3-second countdown (send, post, delete, sign in, run in Terminal) waits for a yes here: a tap on the talk key, or a spoken "yes". While the Mac plays sound, only the tap counts. No answer in 20 seconds means no.
+- Claude gets a note that the words can come from somebody else, and answers `ignore` when they are not for it.
+- A click on the pill opens the typing card.
+- The sound is never saved. `"stayOpen": false` in the settings file, or the switch "A tap keeps Tayyar open", brings the old tap back.
+
+Code: `OpenTalk.swift` (what the words are, when it closes), `OpenEar.swift` (one microphone, a new speech session for each request). Checks: `--selftest`, `--open FILE.wav`, `--taptest FILE.wav`, `--judge FILE.txt` (real Claude), `--film OUT.mov --only pill`.

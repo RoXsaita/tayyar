@@ -196,6 +196,18 @@ import QuartzCore
                 let c = CGPoint(x: desk.send.midX, y: desk.send.midY); magic.ripple(at: c, delay: magic.glide(to: c)); await wait(0.7)
                 magic.working(false); hud.show("✓ Sent.", t); await wait(1.2); hud.hide(); await wait(0.4)
             }
+            if want("pill") {
+                hud.closeHint = "Tap right ⌘ to close"; hud.stay = true; hud.hide(); hud.micOpen = true; await wait(0.7); shot("pill-1-open"); await wait(0.3)
+                let t = "Open Notes and write a shopping list"
+                hud.listen("Open Notes and"); for _ in 0..<8 { hud.level(Float.random(in: 0.4...0.95)); await wait(0.04) }; shot("pill-2-words"); await wait(0.2); hud.listen(t); await wait(0.4)
+                hud.show("◆ Thinking", t); magic.working(true); await wait(0.4)
+                hud.act(Step(glyph: "app.fill", verb: "Open", object: "Notes", icon: icon("Notes")), heard: t); await wait(0.6)
+                hud.aside("now make the title bigger"); await wait(0.3); shot("pill-3-while-it-works"); await wait(0.3)
+                hud.show("◆ Next: now make the title bigger", t); await wait(0.4); shot("pill-4-next"); await wait(0.4)
+                hud.show("? Send the message?", "Tap right ⌘ or say yes. Esc stops it."); await wait(0.6); shot("pill-5-question"); await wait(0.4)
+                magic.working(false); hud.show("✓ The list is in a new note.", t, hideAfter: 1); await wait(0.6); shot("pill-6-done"); await wait(1.2); shot("pill-7-open-again"); await wait(0.3)
+                hud.micOpen = false; hud.stay = false; hud.hide(); await wait(0.5); shot("pill-8-closed"); await wait(0.3)
+            }
             if want("ask") {
                 hud.show("? Which Dana do you mean, Dana Weiss or Dana Khoury?", "Write to Dana"); await wait(0.6); shot("ask"); await wait(0.8)
                 hud.listen(""); await wait(0.5); shot("ask-listen")

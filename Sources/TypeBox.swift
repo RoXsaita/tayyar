@@ -189,3 +189,30 @@ import QuartzCore
     }
     func disarm() { if panel?.isVisible == true { panel?.orderOut(nil) } }
 }
+
+/// A click on the pill of an open session opens the typing card. The clear window lies over the pill only, and only while nothing runs.
+@MainActor final class PillClick {
+    final class Catch: NSView {
+        var press: (() -> Void)?
+        override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+        override func mouseDown(with e: NSEvent) { press?() }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
+    }
+    var click: (() -> Void)?
+    private var panel: NSPanel?
+    func on(_ r: CGRect) {
+        guard let s = NSScreen.screens.first else { return }
+        let f = NSRect(x: r.minX, y: s.frame.height - r.maxY, width: r.width, height: r.height)
+        let p = panel ?? {
+            let p = NSPanel(contentRect: f, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.level = .screenSaver; p.hidesOnDeactivate = false
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            p.ignoresMouseEvents = false
+            let v = Catch(); v.press = { [weak self] in self?.click?() }; p.contentView = v
+            panel = p; return p
+        }()
+        if p.frame != f { p.setFrame(f, display: false) }
+        if !p.isVisible { p.orderFrontRegardless() }
+    }
+    func off() { if panel?.isVisible == true { panel?.orderOut(nil) } }
+}
