@@ -198,8 +198,13 @@ enum Guard {
     /// An open microphone can hear a wrong word, so there a step that needs a countdown waits for a yes.
     var askFirst = false, askSeconds = 20.0
     private(set) var asking = false
-    private var yes = false
-    func answer(_ ok: Bool) { guard asking else { return }; if ok { yes = true } else { countdownStopped = true } }
+    private var yes = false, askedAt = Date.distantFuture
+    /// `at`: when he began to press or to speak. A yes that began before he could read the question belongs to something else.
+    static let readTime = 0.8
+    func answer(_ ok: Bool, at: Date = Date()) {
+        guard asking else { return }
+        if !ok { countdownStopped = true } else if at.timeIntervalSince(askedAt) >= Runner.readTime { yes = true } else { Log.write("a yes from before the question") }
+    }
     var yesKey = "right ⌘"
     var onCountdown: (() -> Void)?                // tests
     var testFocus: (() -> ScreenReader.Focus?)?   // tests
@@ -331,8 +336,9 @@ enum Guard {
         if wrote, let app { hud.keepClear = await reader.focus(pid: app)?.frame }      // the card must not cover the text that he reads now
         if askFirst {
             asking = true; yes = false
-            defer { asking = false }
+            defer { asking = false; askedAt = .distantFuture }
             hud.show("? \(what)?", "Tap \(yesKey) or say yes. Esc stops it.")
+            askedAt = Date()
             let t0 = Date()
             while !yes {
                 if countdownStopped || stopped || Task.isCancelled { Log.write("the answer was no"); throw UserStopped() }

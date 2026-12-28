@@ -64,6 +64,7 @@ import Speech
             let v = min(1, max(0, (20 * log10(max(sqrt(sum / Float(b.frameLength)), 1e-5)) + 50) / 40))
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.onLevel?(v) } }
         }, changed: { [weak self] in MainActor.assumeIsolated { self?.again(me, 0) } })
+        Mic.shared.owner = self
     }
     /// The Mac uses another microphone now: go on with that one.
     private func again(_ me: Int, _ n: Int) {
@@ -125,7 +126,7 @@ import Speech
         guard isOpen else { return }
         isOpen = false; round += 1
         gate.close()
-        if file == nil { Mic.shared.close() }
+        if file == nil { Mic.shared.close(self) }
         if let s = now { now = nil; s.input?.finish(); s.reader?.cancel(); Task { await s.analyzer.cancelAndFinishNow() } }
         prepare()
     }

@@ -128,7 +128,7 @@ import SwiftUI
     }
 
     func makeTalk() {
-        talk = OpenTalk(brain: brain, hud: hud)
+        talk = OpenTalk(brain: brain, hud: hud, secure: { IsSecureEventInputEnabled() })
         runner.yesKey = talkLabel; hud.closeHint = "Tap \(talkLabel) to close"
         brain.openNote = { [weak self] in self?.talk.note ?? "" }
         talk.openEar = { [weak self] in try self?.ear.open() }
@@ -158,8 +158,8 @@ import SwiftUI
     }
 
     /// A tap on the talk key. Closed: open a session. Open: the answer yes when a question waits, else close.
-    func tapTalk() {
-        if runner.asking { runner.answer(true); return }
+    func tapTalk(at: Date) {
+        if runner.asking { runner.answer(true, at: at); return }
         if talk.isOpen { talk.close("tap"); return }
         voice.stopSpeaking(at: .immediate)
         magic.clearInk()
@@ -317,17 +317,17 @@ import SwiftUI
             if talk.isOpen || runner.asking {
                 // A tap says yes or closes. After a longer press the request is over now, with no wait for the silence.
                 if chord { return }
-                if Date().timeIntervalSince(keyAt) < 0.3 { tapTalk() } else { talk.cut(quiet: false) }
+                if Date().timeIntervalSince(keyAt) < 0.3 { tapTalk(at: keyAt) } else { talk.cut(quiet: false) }
                 return
             }
             if let t = armTimer, t.isValid {              // let go before the arm time: a tap, unless it was a chord
                 t.invalidate()
-                if !chord && !secure && Date().timeIntervalSince(keyAt) < 0.3 { if cfg.stayOpen { tapTalk() } else { startListening(warm: false); tapped() } }
+                if !chord && !secure && Date().timeIntervalSince(keyAt) < 0.3 { if cfg.stayOpen { tapTalk(at: keyAt) } else { startListening(warm: false); tapped() } }
                 return
             }
             if stopTap { stopTap = false; stopListening(); return }
             if chord { cancelChord(); return }
-            if Date().timeIntervalSince(keyAt) < 0.3 { if secure { cancelChord() } else if cfg.stayOpen { listener.cancel(); endListening(); tapTalk() } else { tapped() } } else { stopListening() }
+            if Date().timeIntervalSince(keyAt) < 0.3 { if secure { cancelChord() } else if cfg.stayOpen { listener.cancel(); endListening(); tapTalk(at: keyAt) } else { tapped() } } else { stopListening() }
         }
     }
 
@@ -341,7 +341,7 @@ import SwiftUI
     func quietCard() { if brain.running { hud.show("◆ Thinking", runner.heard) } else { hud.hide() } }
 
     func hotDown() {
-        if talk.isOpen || runner.asking { tapTalk(); return }
+        if talk.isOpen || runner.asking { tapTalk(at: Date()); return }
         if listening && tapMode { stopListening(); return }
         pressAt = Date(); tapMode = false
         startListening()
@@ -576,6 +576,13 @@ if l == "keep" { let d = b.runner.ownDraft; b.runner.kept = d; continue }
             await tap(); await nap(1); state("open again"); a.escPressed(); await nap(0.2); state("Esc")
             await tap(); a.chord = true; await nap(0.3); state("open"); a.talkKey(true); a.chord = true; a.talkKey(false); state("Command+C leaves it open"); a.talk.close("test"); state("end")
         case "--judge": await OpenTalk.judge(args[2])
+        case "--openmic":
+            // Three seconds with the real microphone. No word is printed and no sound is kept.
+            let e = OpenEar(locale: Config.load().locale); var levels = 0; e.onLevel = { _ in levels += 1 }; e.prepare()
+            for _ in 0..<50 { do { try e.open(); break } catch { try? await Task.sleep(nanoseconds: 100_000_000) } }
+            let old = Listener(locale: Config.load().locale); old.cancel()          // a late end of the other listener
+            try? await Task.sleep(nanoseconds: 1_500_000_000); e.cut(); try? await Task.sleep(nanoseconds: 1_500_000_000)
+            print("open: microphone \(Mic.shared.isOpen), \(Mic.shared.count) sounds, \(levels) levels"); e.close(); print("closed: microphone \(Mic.shared.isOpen)")
         case "--open": await OpenEar.test(args[2])
         case "--mictest": Log.echo = true; await Listener.micTest()
         case "--languages":

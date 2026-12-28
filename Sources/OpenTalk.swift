@@ -10,11 +10,11 @@ import AppKit
     var closeEar: () -> Void = {}
     var cutEar: (Bool) -> Void = { _ in }
     var others: () -> (mic: [String], sound: [String]) = { ([], []) }
-    var secure: () -> Bool = { false }
+    let secure: () -> Bool                          // a password field has the keys: then no tap and no Esc arrives here, so the microphone must close by itself
     var onChange: ((Bool) -> Void)?
 
     private(set) var isOpen = false
-    private(set) var line: [String] = []            // requests that wait
+    private(set) var line: [(text: String, typed: Bool)] = []            // requests that wait
     private var text = "", changed = Date(), begun = Date(), halted = false
     private(set) var lastUse = Date()               // the last request that was one, not the last sound: a video cannot keep the session open
     private var ignored = 0, looked = Date.distantPast, sound: [String] = [], startCost = 0.0, count = 0
@@ -22,11 +22,13 @@ import AppKit
     private var answerDue = false                   // Tayyar asked something: the next words are the answer
     var silence = 1.2, idle = 60.0, longest = 45.0
 
-    init(brain: Brain, hud: HUD) { self.brain = brain; self.hud = hud }
+    init(brain: Brain, hud: HUD, secure: @escaping () -> Bool) { self.brain = brain; self.hud = hud; self.secure = secure }
+    private var spoken: Date?                       // when the words of the request that was cut began
 
     // MARK: open and close
 
     func open() throws {
+        if secure() { throw ToolFail("A password field has the keys. Leave it first.") }
         let o = others()
         if let app = o.mic.first { throw ToolFail("\(OpenTalk.name(app)) uses the microphone. Hold the key to talk.") }
         try openEar()
@@ -65,7 +67,8 @@ import AppKit
 
     func partial(_ t: String) {
         guard isOpen, t != text, !t.isEmpty else { return }
-        if text.isEmpty { begun = Date(); halted = false; warmed = !brain.running; if warmed { brain.keyDown() } }
+        if secure() { close("password field"); return }
+        if text.isEmpty { brain.typed = false; begun = Date(); halted = false; warmed = !brain.running; if warmed { brain.keyDown() } }
         text = t; changed = Date()
         if brain.running || runner.asking { hud.aside(t) } else { hud.listen(t) }
     }
@@ -73,6 +76,7 @@ import AppKit
     /// Called many times a second.
     func tick() {
         guard isOpen else { return }
+        if secure() { close("password field"); return }
         let still = Date().timeIntervalSince(changed)
         if !text.isEmpty {
             // "Stop" and "no" work at once, not only after the end of the sentence.
@@ -84,14 +88,13 @@ import AppKit
             looked = Date()
             let o = others(); sound = o.sound; if !sound.isEmpty { soundAt = Date() }
             if !o.mic.isEmpty { close("call"); hud.show("■ Closed", "\(OpenTalk.name(o.mic[0])) uses the microphone", hideAfter: 3); return }
-            if secure() { close("password field"); return }
         }
-        if brain.running || !line.isEmpty { lastUse = Date() }
+        // A real request sets lastUse when it ends. Talk that was not for Tayyar does not.
         let quiet = Date().timeIntervalSince(lastUse)
-        if quiet > idle, text.isEmpty || quiet > idle + 10 { close("quiet") }
+        if quiet > idle, !brain.running, line.isEmpty, text.isEmpty || quiet > idle + 10 { close("quiet") }
     }
     /// The words are complete now.
-    func cut(quiet: Bool = true) { text = ""; cutEar(quiet) }
+    func cut(quiet: Bool = true) { if !text.isEmpty { spoken = begun }; text = ""; cutEar(quiet) }
 
     static func first(_ t: String) -> String { Instant.plain(t).split(separator: " ").first.map(String.init) ?? "" }
     /// The sentence is not finished: "send it to".
@@ -115,38 +118,41 @@ import AppKit
 
     func final(_ t: String, sure: Double) {
         guard isOpen else { return }
+        if secure() { close("password field"); return }
+        let from = spoken ?? begun
+        if spoken == nil { text = "" }                // the speech session ended by itself
+        spoken = nil
         guard !t.isEmpty else { if text.isEmpty, !runner.asking { quiet() }; return }
         if runner.asking {
             if OpenTalk.yes(t) {
                 // A video can say "yes" too. Then only a tap counts.
-                if sure >= 0.6, Date().timeIntervalSince(soundAt) > 6 { runner.answer(true) } else { Log.write(String(format: "a spoken yes was not sure enough: %.2f", sure)); hud.aside("Tap \(runner.yesKey) for yes") }
+                if sure >= 0.6, Date().timeIntervalSince(soundAt) > 6 { runner.answer(true, at: from) } else { Log.write(String(format: "a spoken yes was not sure enough: %.2f", sure)); hud.aside("Tap \(runner.yesKey) for yes") }
                 return
             }
             if OpenTalk.first(t) == "no" || OpenTalk.way(t, running: true) == .stop { runner.answer(false); if OpenTalk.way(t, running: true) != .stop { take(t) }; return }
             // Other words do not answer the question. They are the next request.
-            queue(t); return
+            queue(t, false); return
         }
         take(t)
     }
 
     /// Words or typed text.
     func take(_ t: String, typed: Bool = false) {
-        brain.typed = typed
         switch OpenTalk.way(t, running: brain.running) {
         case .stop: line = []; answerDue = false; lastUse = Date(); if brain.running || !halted { brain.stopAll() }
-        case .steer: answerDue = false; line = []; hud.listen(t); hud.endListening(); go(t)
-        case .next: queue(t)
-        case .run: answerDue = false; hud.listen(t); hud.endListening(); go(t)
+        case .steer: answerDue = false; line = []; hud.listen(t); hud.endListening(); go(t, typed)
+        case .next: queue(t, typed)
+        case .run: answerDue = false; hud.listen(t); hud.endListening(); go(t, typed)
         }
     }
-    private func queue(_ t: String) {
+    private func queue(_ t: String, _ typed: Bool) {
         guard line.count < 3 else { hud.show("■ Three requests wait already", t, hideAfter: 2); return }
-        line.append(t); Log.write("in the line: \(line.count)")
+        line.append((t, typed)); Log.write("in the line: \(line.count)")
         if !runner.asking { hud.show("◆ Next: \(t)", runner.heard) } else { hud.aside("Next: \(t)") }
     }
-    private func go(_ t: String) {
-        count += 1
-        if !warmed, !brain.typed { brain.keyDown() }        // the words began while a task ran, so the list of the screen is old
+    private func go(_ t: String, _ typed: Bool) {
+        count += 1; brain.typed = typed
+        if !warmed, !typed { brain.keyDown() }        // the words began while a task ran, so the list of the screen is old
         warmed = false
         brain.final(t)
     }
@@ -164,9 +170,8 @@ import AppKit
         if !isOpen, !brain.running { runner.askFirst = false }
         guard isOpen, !brain.running, !brain.steering, !answerDue, !line.isEmpty else { return }
         let t = line.removeFirst()
-        brain.typed = false
         brain.keyDown(); warmed = true
-        hud.show("◆ Thinking", t); go(t)
+        hud.show("◆ Thinking", t.text); go(t.text, t.typed)
     }
     private func quiet() { if brain.running { hud.show("◆ Thinking", runner.heard) } else { hud.hide() } }
 }
@@ -180,7 +185,7 @@ extension OpenTalk {
         var how = "", good = 0, all = 0
         for l in ((try? String(contentsOfFile: file, encoding: .utf8)) ?? "").split(separator: "\n") {
             let sound = l.hasPrefix("+s") || l.hasPrefix("-s"), t = String(l.dropFirst(sound ? 3 : 2))
-            let talk = OpenTalk(brain: b, hud: b.hud); if sound { talk.sound = ["com.google.Chrome"] }
+            let talk = OpenTalk(brain: b, hud: b.hud, secure: { false }); if sound { talk.sound = ["com.google.Chrome"] }
             b.openNote = { talk.note }
             b.onDone = { _, _, _, _, h in how = h }; how = ""
             b.runner.exec.trace = []

@@ -107,6 +107,7 @@ final class Listener {
             let v = min(1, max(0, (20 * log10(max(sqrt(sum / Float(buf.frameLength)), 1e-5)) + 50) / 40))     // -50 dB..-10 dB -> 0..1
             DispatchQueue.main.async { self?.onLevel?(v) }
         }, changed: { [weak self] in MainActor.assumeIsolated { self?.reconnect() } })
+        Mic.shared.owner = self
     }
 
     /// The microphone changed while he talks, for example because a headset connected: the new one takes over in the same sentence.
@@ -262,7 +263,7 @@ final class Listener {
 
     @MainActor private func stopMic() {
         micWanted = false
-        Mic.shared.close()
+        Mic.shared.close(self)
     }
 
     @MainActor func cancel() {

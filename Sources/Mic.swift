@@ -22,6 +22,8 @@ import CoreAudio
     private var io: AudioDeviceIOProcID?, tap: Tap?, sawDefault = false, change: DispatchWorkItem?
     private var onChange: (() -> Void)?
     var isOpen: Bool { io != nil }
+    weak var owner: AnyObject?                  // a listener that ends late must not close the microphone of the next one
+    func close(_ who: AnyObject) { if owner === who { close() } }
     var testFail: Int32?                        // --mictest only
 
     /// One opening of the microphone. Sounds that arrive after its end are dropped.

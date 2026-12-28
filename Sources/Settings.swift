@@ -115,7 +115,7 @@ struct Panel: View {
                 Sign()
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Tayyar").font(type(22, true))
-                    Text(m.ready ? "Hold \(TalkKey(m.cfg.talkKey)?.label ?? "the talk key") and talk, or tap it and type." : "Not ready yet").font(type(13)).foregroundStyle(soft)
+                    Text(m.ready ? "Hold \(TalkKey(m.cfg.talkKey)?.label ?? "the talk key") and talk, or tap it to keep Tayyar open." : "Not ready yet").font(type(13)).foregroundStyle(soft)
                 }
                 Spacer()
             }.padding(.horizontal, 24).padding(.top, 34).padding(.bottom, 14)

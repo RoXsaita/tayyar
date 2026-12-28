@@ -454,7 +454,7 @@ import AppKit
         do {
             let w = Wire([reply("key down\nkey down\nkey down\nkey down\nsay \"First.\"", chunk: 3)]); w.delay = 15_000_000
             let b = brain(w, a); var all: [String] = []; b.onDone = { _, r, _, _, h in all.append(h + ":" + r) }
-            b.final("go down in the list"); try? await Task.sleep(nanoseconds: 260_000_000)
+            b.final("go down in the list"); try? await Task.sleep(nanoseconds: 330_000_000)
             w.delay = 0; w.replies = [reply("say \"Second.\"", id: "t2")]
             b.final("no go to the inbox instead"); await finish(b)
             check(all.last == "done:Second.", "steering: \(all)")
@@ -552,19 +552,20 @@ import AppKit
         // An open session: the microphone stays open for the next requests
         do {
             @MainActor final class Room {
-                var open = false, cuts = 0, mic: [String] = [], sound: [String] = [], secure = false, done: [(String, String)] = []
+                static var locked = false
+                var open = false, cuts = 0, mic: [String] = [], sound: [String] = [], done: [(String, String)] = []
                 let w: Wire, b: Brain, t: OpenTalk
                 init(_ r: [[String]], _ s: Snapshot, delay: UInt64 = 0) {
-                    w = Wire(r); w.strict = true; w.delay = delay; b = SelfTest.brain(w, s); t = OpenTalk(brain: b, hud: b.hud)
+                    w = Wire(r); w.strict = true; w.delay = delay; b = SelfTest.brain(w, s); t = OpenTalk(brain: b, hud: b.hud, secure: { Room.locked })
                     b.openNote = { [unowned self] in self.t.note }
                     t.openEar = { [unowned self] in self.open = true }; t.closeEar = { [unowned self] in self.open = false }; t.cutEar = { [unowned self] _ in self.cuts += 1 }
-                    t.others = { [unowned self] in (self.mic, self.sound) }; t.secure = { [unowned self] in self.secure }
+                    t.others = { [unowned self] in (self.mic, self.sound) }
                     b.onDone = { [unowned self] q, _, _, _, h in self.done.append((q, h)); self.t.ended(h) }
                     b.onRunning = { [unowned self] on in if !on { self.t.free() } }
                     let snap = s; b.runner.testScreen = snap; b.runner.exec.postTo = nil
                 }
                 /// As the microphone gives it: the words, then the end.
-                func say(_ x: String, sure: Double = 0.9) { b.snapTask = Task { [b] in b.runner.testScreen! }; t.final(x, sure: sure) }
+                func say(_ x: String, sure: Double = 0.9) { b.snapTask = Task { [b] in b.runner.testScreen! }; t.partial(x); t.final(x, sure: sure) }
                 func wait(_ s: Double = 4, _ f: () -> Bool) async -> Bool { let e = Date().addingTimeInterval(s); while Date() < e { if f() { return true }; try? await Task.sleep(nanoseconds: 5_000_000) }; return f() }
                 var idle: Bool { !b.running && t.line.isEmpty }
             }
@@ -604,7 +605,7 @@ import AppKit
             func asks(_ f: (Room) -> Void) async -> (Bool, String, Room) {
                 let r = Room([send(), reply("say \"Fine.\"", id: "f1")], mail); try? r.t.open(); r.say("send this message please")
                 let asked = await r.wait { r.b.runner.asking }; check(asked, "it asks before it sends")
-                try? await Task.sleep(nanoseconds: 350_000_000)            // longer than the countdown of these tests
+                try? await Task.sleep(nanoseconds: 900_000_000)            // time to read, and longer than the countdown of these tests
                 check(!pressed(r) && r.b.running, "nothing is sent while the question waits")
                 f(r); _ = await r.wait { r.idle }; return (pressed(r), r.done.first?.1 ?? "", r)
             }
@@ -616,7 +617,20 @@ import AppKit
             do {
                 let r = Room([send()], mail); r.sound = ["com.google.Chrome.helper"]; try? r.t.open(); r.say("send this message please"); _ = await r.wait { r.b.runner.asking }
                 r.say("yes"); try? await Task.sleep(nanoseconds: 100_000_000); check(r.b.runner.asking && !pressed(r), "a yes while the Mac plays sound does not send")
-                r.b.runner.answer(true); _ = await r.wait { r.idle }; check(pressed(r), "a tap counts also with sound")
+                try? await Task.sleep(nanoseconds: 800_000_000); r.b.runner.answer(true); _ = await r.wait { r.idle }; check(pressed(r), "a tap counts also with sound")
+            }
+            do {        // a yes from before the question
+                let r = Room([send()], mail); try? r.t.open(); r.say("send this message please"); r.t.partial("yes"); let key = Date(); _ = await r.wait { r.b.runner.asking }
+                r.b.runner.answer(true, at: key); r.b.runner.answer(true); try? await Task.sleep(nanoseconds: 1_000_000_000)
+                r.b.runner.answer(true, at: key); r.t.final("yes", sure: 1); try? await Task.sleep(nanoseconds: 150_000_000)
+                check(r.b.runner.asking && !pressed(r), "a tap or a yes from before the question does not send")
+                r.say("yes"); _ = await r.wait { r.idle }; check(pressed(r), "a new yes does")
+            }
+            do {        // typed words are the user's own, and the next spoken ones are not trusted for that
+                let r = Room([reply("say \"One.\"", id: "y1"), reply("say \"Two.\"", id: "y2")], a); try? r.t.open(); r.t.take("what is on the screen", typed: true); _ = await r.wait { r.done.count == 1 && r.idle }
+                r.t.partial("and what is there now"); check(!r.b.typed, "a new sentence is not typed"); r.t.final("and what is there now", sure: 1); _ = await r.wait { r.done.count == 2 && r.idle }
+                let m = r.w.sent.last!["messages"] as! [[String: Any]]
+                check(!"\(r.w.sent[0]["messages"]!)".contains("command: ignore") && "\(m.last!)".contains("command: ignore"), "the note is there for spoken words only")
             }
             do {
                 let r = Room([send()], mail); r.b.runner.askSeconds = 0.3; try? r.t.open(); r.say("send this message please"); _ = await r.wait { r.b.runner.asking }; _ = await r.wait { r.idle }
@@ -636,7 +650,8 @@ import AppKit
             func closes(_ what: String, _ f: (Room) -> Void) async { let r = Room([], a); r.t.idle = 0.3; try? r.t.open(); f(r); let ok = await r.wait(3) { r.t.tick(); return !r.t.isOpen }; check(ok && !r.open, "\(what) closes it") }
             await closes("quiet") { _ in }
             await closes("a call") { $0.t.idle = 60; $0.mic = ["us.zoom.xos"] }
-            await closes("a password field") { $0.t.idle = 60; $0.secure = true }
+            await closes("a password field") { $0.t.idle = 60; Room.locked = true }
+            r = Room([], a); check((try? r.t.open()) == nil && !r.open, "it does not open in a password field"); Room.locked = false
             r = Room([], a); r.mic = ["us.zoom.xos"]; check((try? r.t.open()) == nil && !r.open, "it does not open in a call")
             check(Others.isCall("us.zoom.xos") && Others.isCall("com.google.Chrome.helper") && !Others.isCall("com.apple.CoreSpeech") && !Others.isCall("com.obsproject.obs-studio"), "what a call is")
             // The end of a request
