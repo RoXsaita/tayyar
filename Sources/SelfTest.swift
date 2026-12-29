@@ -671,9 +671,16 @@ import AppKit
                 func shows(_ lines: [String], _ words: String) async -> [String] { var l: [String] = []; _ = await go(lines + ["say \"ok\""], words, set: { r in r.testDownloads = d; r.onCountdown = { [unowned r] in l.append(r.showing) } }); return l }
                 let at = "attach \"\(old.path)\""
                 var l = await shows([at, "key return"], "send old-one.md to the chat"); check(l.count == 1 && l[0].contains("old-one.md"), "a file and return without a confirm: \(l)")
-                l = await shows([at, "confirm \"Delete the page\"", "click e1", "key return"], "send old-one.md to the chat"); check(l.count == 2 && l[1].contains("old-one.md"), "a countdown for something else does not cover the file: \(l)")
+                l = await shows([at, "confirm \"Delete the page\"", "click e1", "key return"], "send old-one.md to the chat"); check(l.count >= 2 && l.last!.contains("old-one.md"), "a countdown for something else does not cover the file: \(l)")
                 try? Data("y".utf8).write(to: d.appendingPathComponent("second.md"))
                 l = await shows([at, "attach \"\(d.path)/second.md\"", "confirm \"Sending them\"", "key return", "key return"], "send old-one.md and second.md to the chat"); check(l.count == 1 && l[0].contains("old-one.md") && l[0].contains("second.md"), "both files are named, once: \(l)")
+                l = await shows([at, "click e4", "click e1"], "send old-one.md to the chat"); check(l.count == 1 && l[0].contains("old-one.md"), "a click on any button while a file waits: \(l)")
+                l = await shows([at, "click e5"], "send old-one.md to the chat"); check(l.count == 1 && l[0].contains("old-one.md"), "Send without a confirm, once: \(l)")
+                l = await shows([at, "click e4"], "send old-one.md to the chat"); check(l.isEmpty, "not for a click in the text: \(l)")
+                l = await shows([at, "key space"], "send old-one.md to the chat"); check(l.count == 1, "space on a button: \(l)")
+                l = await shows([at, "key cmd+return"], "send old-one.md to the chat"); check(l.count == 1 && l[0].contains("old-one.md"), "cmd+return, once: \(l)")
+                l = await shows([at, "confirm \"Sending my-old-one.md\"", "click e5"], "send old-one.md to the chat"); check(l.count == 1 && l[0].hasSuffix("file: old-one.md"), "the name is always shown: \(l)")
+                let uni = d.appendingPathComponent("Cafe\u{301} old-one.md"); try? Data("q".utf8).write(to: uni); check(Runner.said(old.path, heard: "send Caf\u{e9} old-one.md", folders: [d]) == nil, "the same name in another spelling"); try? FileManager.default.removeItem(at: uni)
                 try? Data("z".utf8).write(to: d.appendingPathComponent("my old-one.md")); check(Runner.said(old.path, heard: "send my old-one.md", folders: [d]) == nil, "the longer name wins")
                 try? FileManager.default.removeItem(at: d.appendingPathComponent("my old-one.md"))
                 let later = Date(); for x in ["x1.md", "x2.md"] { try? Data("n".utf8).write(to: d.appendingPathComponent(x)) }; check(Runner.fresh(in: d, after: later.addingTimeInterval(-0.01)).count == 2, "two new files are seen")

@@ -228,7 +228,7 @@ enum Guard {
     /// A new task: nothing is confirmed.
     private(set) var started = Date()
     private var attached: [String] = []           // files that wait in the message: each countdown names them all, until the message is sent
-    private var shown = 0, shownBefore = 0        // countdowns that the user let pass, and how many before this step
+    private var sendSeen = false                  // in this step the user let a countdown for a send pass
     func begin() { started = Date(); attached = []; armed = nil; pass = nil; sending = nil; wrote = false; cutShort = false }
 
     var front: NSRunningApplication? { exec.postTo.flatMap { NSRunningApplication(processIdentifier: $0) } ?? NSWorkspace.shared.frontmostApplication }
@@ -337,8 +337,7 @@ enum Guard {
 
     /// The countdown. Returns when the user let it pass, throws when the user stopped it.
     func countdown(_ words: String) async throws {
-        let files = attached.filter { !words.contains($0) }
-        let what = files.isEmpty ? words : "\(words) · \(files.count == 1 ? "file" : "\(files.count) files"): \(files.joined(separator: ", "))"
+        let what = attached.isEmpty ? words : "\(words) · \(attached.count == 1 ? "file" : "\(attached.count) files"): \(attached.joined(separator: ", "))"      // always all, whatever the words say
         holder.letGo("a countdown started")
         showing = what; countdownActive = true; countdownStopped = false; onCountdown?()
         defer { countdownActive = false; hud.keepClear = nil }
@@ -357,7 +356,7 @@ enum Guard {
             }
             if countdownStopped || stopped || Task.isCancelled { throw UserStopped() }
             if let app, front?.processIdentifier != app { throw ToolFail("Another app came to the front while Tayyar waited for the yes, so nothing was done.") }
-            shown += 1; if sending == nil || Guard.kind(words) == "send" { wrote = false }      // a countdown for something else does not cover the text
+            if Guard.kind(words) == "send" { sendSeen = true }; if sending == nil || Guard.kind(words) == "send" { wrote = false }      // a countdown for something else does not cover the text
             Log.write("the answer was yes")
             hud.show("◆ \(what)", heard)
             return
@@ -379,7 +378,7 @@ enum Guard {
         }
         if countdownStopped || stopped || Task.isCancelled || isListening() { throw UserStopped() }
         if let app, front?.processIdentifier != app { throw ToolFail("Another app came to the front during the countdown, so nothing was done.") }
-        shown += 1; if sending == nil || Guard.kind(words) == "send" { wrote = false }      // a countdown for something else does not cover the text
+        if Guard.kind(words) == "send" { sendSeen = true }; if sending == nil || Guard.kind(words) == "send" { wrote = false }      // a countdown for something else does not cover the text
         Log.write("countdown passed")
     }
 
@@ -455,6 +454,12 @@ enum Guard {
     }
 
     /// Return runs a command in a terminal, sends a message in a chat, and presses the button that has the focus.
+    /// While a file waits in the message, a return, a click or a space can send it, also on a button without a name: the user sees the file names first.
+    private func gateFiles() async throws {
+        guard !attached.isEmpty, !sendSeen else { return }
+        let what = sending ?? "Send the file"
+        try await gate(.countdown(what)); pass = what      // one countdown for one step
+    }
     func gateReturn() async throws {
         if exec.dryRun { return }
         let bundle = front?.bundleIdentifier ?? ""
@@ -480,7 +485,7 @@ enum Guard {
         if c.isAction { if case .wait = c {} else { cutShort = false } }
         if c.isAction {
             await settle(); if stopped { throw UserStopped() }
-            pass = nil; shownBefore = shown
+            pass = nil; sendSeen = false
             if let a = armed, await needsCountdown(c, a) { armed = nil; try await countdown(a); pass = a }
         }
         defer { if c.isAction { pass = nil } }
@@ -508,8 +513,16 @@ enum Guard {
             owed = .page(p.pid, p.before, p.host)
             return "OK"
         case .click(let t, let count, let right):
+            if !attached.isEmpty, !right {
+                var text = false
+                switch t {
+                case .id(let i): text = Runner.textRoles.contains(known[i]?.role ?? "")
+                case .xy: if !exec.dryRun, let p = try? await place(t) { text = await reader.isText(at: p) }
+                }
+                if !text { try await gateFiles() }
+            }
             let r = try await click(t, count, right)
-            if case .id(let i) = t, shown > shownBefore, Guard.kind(known[i]?.label ?? "") == "send" { attached = [] }      // it went out
+            if case .id(let i) = t, sendSeen, Guard.kind(known[i]?.label ?? "") == "send" { attached = [] }      // it went out
             return r
         case .press: throw ToolFail("click needs an id.")      // never here: see above
         case .attach(let what): return try await attach(what)
@@ -832,7 +845,7 @@ enum Guard {
         guard !u.pathComponents.contains(where: { $0.hasPrefix(".") || $0 == "Library" }), (try? u.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
         /// The words hold this text on its own: "plan.md" is not in "my-plan.md" or in "plan.md.zip".
         func named(_ t: String, before: String) -> Bool {
-            heard.range(of: "(?<![\\p{L}\\p{N}_\\-.~\(before)])" + NSRegularExpression.escapedPattern(for: t) + "(?![\\p{L}\\p{N}_\\-/]|\\.[\\p{L}\\p{N}])", options: [.regularExpression, .caseInsensitive]) != nil
+            heard.precomposedStringWithCanonicalMapping.range(of: "(?<![\\p{L}\\p{N}_\\-.~\(before)])" + NSRegularExpression.escapedPattern(for: t.precomposedStringWithCanonicalMapping) + "(?![\\p{L}\\p{N}_\\-/]|\\.[\\p{L}\\p{N}])", options: [.regularExpression, .caseInsensitive]) != nil
         }
         let home = fm.homeDirectoryForCurrentUser.path
         if named(full, before: "/") || (full.hasPrefix(home + "/") && named("~" + full.dropFirst(home.count), before: "/")) { return u }
@@ -840,7 +853,10 @@ enum Guard {
         let places = folders ?? ["Downloads", "Desktop", "Documents"].map { fm.homeDirectoryForCurrentUser.appendingPathComponent($0) }
         let hits = Set(places.map { $0.appendingPathComponent(n) }.filter { fm.fileExists(atPath: $0.path) }.map { $0.resolvingSymlinksInPath().path })
         // "my secret plan.md" is another file than "plan.md": the longest name in his words wins.
-        for f in places.flatMap({ (try? fm.contentsOfDirectory(atPath: $0.path)) ?? [] }) where f.count > n.count && f.lowercased().hasSuffix(n.lowercased()) && named(f, before: "/") { return nil }
+        for p in places where fm.fileExists(atPath: p.path) {
+            guard let all = try? fm.contentsOfDirectory(atPath: p.path) else { return nil }      // cannot look: a full path in the request still works
+            for f in all.map(\.precomposedStringWithCanonicalMapping) where f.count > n.count && f.lowercased().hasSuffix(n.precomposedStringWithCanonicalMapping.lowercased()) && named(f, before: "/") { return nil }
+        }
         return hits == [u.path] ? u : nil
     }
     private func attach(_ what: String) async throws -> String {
@@ -914,7 +930,8 @@ enum Guard {
             throw ToolFail("Unknown key \(k). Use names like cmd+t, return, tab, escape, up; several keys go in one line with spaces.")
         }
         let bundle = front?.bundleIdentifier ?? ""
-        if combos.contains(where: isRiskyCombo) { if combos.count == 1 { n = 1 }; try await gate(.countdown("Press \(prettyKeys(t))"), by: combos.count == 1 && n == 1 ? .shortcut : nil) }
+        let sends = combos.contains { [36, 76].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskShift) }
+        if combos.contains(where: isRiskyCombo) { if combos.count == 1 { n = 1 }; try await gate(.countdown(sends && !attached.isEmpty ? sending ?? "Send the file" : "Press \(prettyKeys(t))"), by: combos.count == 1 && n == 1 ? .shortcut : nil) }
         // Return, and what a terminal takes as Return or as a paste that can hold one.
         let enter = combos.contains { [36, 76].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskCommand) && !$0.flags.contains(.maskShift) }
         let spaceKey = combos.contains { $0.code == 49 && $0.flags.isEmpty }
@@ -924,8 +941,11 @@ enum Guard {
         else if enter || spaceKey { try await gateReturn() }
         // This task sends something, and new text came after the last countdown: he reads it first, whatever the app is.
         // A file waits in the message: the same, also when Claude forgot to confirm.
-        let sends = combos.contains { [36, 76].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskShift) }
-        if sends, shown == shownBefore, (sending != nil && wrote) || !attached.isEmpty { try await gate(.countdown(sending ?? "Send the file")) }
+        if sends, !sendSeen, sending != nil, wrote { try await gate(.countdown(sending!)) }
+        if sends { try await gateFiles() } else if spaceKey, !attached.isEmpty {      // space in a text is a letter, on a button it is a press
+            let f = exec.dryRun ? nil : await reader.focus(pid: front?.processIdentifier ?? 0)
+            if !Runner.textRoles.contains(f?.role ?? ""), !["AXTextArea", "AXTextField", "AXComboBox"].contains(f?.role ?? "") { try await gateFiles() }
+        }
         if combos.contains(where: { $0.char != nil || ($0.flags.isEmpty && $0.code.map { $0 < 48 } == true && $0.code != 36) }) { try await gatePassword() }
         // In Calculator, Return after a sum that ended in "=" repeats the last operation and spoils the result.
         if exec.calcHasResult, bundle == "com.apple.calculator", combos.count == 1, combos[0].flags.isEmpty, [36, 76, 24].contains(Int(combos[0].code ?? 0)) { return "OK" }
