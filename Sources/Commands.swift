@@ -413,8 +413,8 @@ enum Guard {
         case .key(let k):
             guard Runner.onlyMoves(k) else { return true }
             guard k.lowercased().contains("return") || k.lowercased().contains("enter") else { return false }      // shift+return: a new line in a text, a press on a button
-            let f = await focused()
-            return f.map { ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains($0.role) } ?? false
+            guard k.lowercased().trimmingCharacters(in: .whitespaces).split(separator: " ").count == 1, let f = await focused() else { return true }
+            return !Runner.textRoles.contains(f.role) && !ScreenReader.textRoles.contains(f.role)
         case .url, .open, .window, .attach: return !send      // a file in the message is not sent yet: the send itself gets the countdown
         default: return true
         }
@@ -959,9 +959,15 @@ enum Guard {
         hud.act(Step(glyph: "command", verb: "Press", object: combos.prefix(8).map { prettyKeys($0.label) }.joined(separator: " ") + (combos.count > 8 ? " …" : "") + (n > 1 ? " ×\(n)" : "")), heard: heard)
         exec.magic?.keys(combos.map { prettyKeys($0.label) }, times: n)
         ownDraft = nil          // one send only
-        for _ in 0..<n {
-            for c in combos {
+        for round in 0..<n {
+            for (at, c) in combos.enumerated() {
                 if stopped { throw UserStopped() }
+                // An earlier key of this line can have moved the focus to a button: look again right before the press.
+                if round + at > 0, [49, 36, 76].contains(Int(c.code ?? 0)), !Guard.terminals.contains(bundle) {
+                    if !exec.dryRun { try? await Task.sleep(nanoseconds: 60_000_000) }
+                    try await gateButton(await focused())
+                    if stopped { throw UserStopped() }
+                }
                 await exec.press(c)
                 if combos.count > 1 && !exec.dryRun { try? await Task.sleep(nanoseconds: 10_000_000) }
             }
