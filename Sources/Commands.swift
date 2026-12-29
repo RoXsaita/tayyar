@@ -226,7 +226,8 @@ enum Guard {
     func forget() { known = [:]; snap = Snapshot(); owed = .none; begin() }
     /// A new task: nothing is confirmed.
     private(set) var started = Date()
-    func begin() { started = Date(); armed = nil; pass = nil; sending = nil; wrote = false; cutShort = false }
+    private var attached: String?                 // a file that waits in the message: the countdown names it
+    func begin() { started = Date(); attached = nil; armed = nil; pass = nil; sending = nil; wrote = false; cutShort = false }
 
     var front: NSRunningApplication? { exec.postTo.flatMap { NSRunningApplication(processIdentifier: $0) } ?? NSWorkspace.shared.frontmostApplication }
 
@@ -333,7 +334,8 @@ enum Guard {
     // MARK: gate
 
     /// The countdown. Returns when the user let it pass, throws when the user stopped it.
-    func countdown(_ what: String) async throws {
+    func countdown(_ words: String) async throws {
+        let what = attached.map { words.contains($0) ? words : "\(words) · file: \($0)" } ?? words
         holder.letGo("a countdown started")
         countdownActive = true; countdownStopped = false; onCountdown?()
         defer { countdownActive = false; hud.keepClear = nil }
@@ -352,7 +354,7 @@ enum Guard {
             }
             if countdownStopped || stopped || Task.isCancelled { throw UserStopped() }
             if let app, front?.processIdentifier != app { throw ToolFail("Another app came to the front while Tayyar waited for the yes, so nothing was done.") }
-            wrote = false
+            wrote = false; attached = nil
             Log.write("the answer was yes")
             hud.show("◆ \(what)", heard)
             return
@@ -374,7 +376,7 @@ enum Guard {
         }
         if countdownStopped || stopped || Task.isCancelled || isListening() { throw UserStopped() }
         if let app, front?.processIdentifier != app { throw ToolFail("Another app came to the front during the countdown, so nothing was done.") }
-        wrote = false
+        wrote = false; attached = nil
         Log.write("countdown passed")
     }
 
@@ -407,7 +409,7 @@ enum Guard {
         case .click(.id(let i), _, _) where Runner.textRoles.contains(known[i]?.role ?? ""): return false
         case .click(let t, _, _): if exec.dryRun { return true }; guard let p = try? await place(t) else { return true }; if await reader.isText(at: p) { return false }; guard send else { return true }; let l = await reader.labels(at: p); return !l.contains { $0.opensBox }
         case .key(let k): return !Runner.onlyMoves(k)
-        case .url, .open, .window: return !send
+        case .url, .open, .window, .attach: return !send      // a file in the message is not sent yet: the send itself gets the countdown
         default: return true
         }
     }
@@ -673,6 +675,7 @@ enum Guard {
             if !Runner.textRoles.contains(e.role) { labels.append(.init(text: e.label, button: ["button", "menubutton", "menuitem"].contains(e.role))) }
         }
         if Guard.kind(name) != "send" { ownDraft = nil }      // it could add a person
+        if !right, Runner.startsDownload(name) { started = Date() }      // attach new takes only what comes after this click
         defer { ownDraft = nil }
         hud.act(Step(glyph: right ? "contextualmenu.and.cursorarrow" : count == 2 ? "cursorarrow.click.2" : "cursorarrow.rays", verb: right ? "Right-click" : count == 2 ? "Double-click" : "Click", object: String(name.prefix(44))), heard: heard)
         if exec.dryRun { try await gate(Guard.worst(right ? [] : labels), by: .point(.zero)); exec.trace.append("click \(t) x\(count)\(right ? " right" : "")"); lastWasClick = true; return "OK" }
@@ -804,37 +807,51 @@ enum Guard {
     // MARK: files
 
     static let downloads = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
-    /// The newest finished file that came into the folder after this time. Nil while a download still runs.
-    static func newest(in dir: URL, after: Date) -> URL? {
+    static func startsDownload(_ label: String) -> Bool { ["download", "save", "export", "تنزيل", "تحميل"].contains { label.lowercased().contains($0) } }
+    /// The finished files that came into the folder after this time. Empty while a download still runs.
+    static func fresh(in dir: URL, after: Date) -> [URL] {
         let keys: Set<URLResourceKey> = [.addedToDirectoryDateKey, .creationDateKey, .isRegularFileKey]
-        let all = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)) ?? []).compactMap { u -> (URL, Date)? in
-            guard let v = try? u.resourceValues(forKeys: keys), v.isRegularFile == true, let d = v.addedToDirectoryDate ?? v.creationDate, d >= after else { return nil }
-            return (u, d)
+        let all = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)) ?? []).filter { u in
+            guard let v = try? u.resourceValues(forKeys: keys), v.isRegularFile == true, let d = v.addedToDirectoryDate ?? v.creationDate else { return false }
+            return d >= after
         }
-        if all.contains(where: { ["crdownload", "download", "part", "tmp"].contains($0.0.pathExtension.lowercased()) }) { return nil }
-        return all.max { $0.1 < $1.1 }?.0
+        return all.contains { ["crdownload", "download", "part", "tmp"].contains($0.pathExtension.lowercased()) } ? [] : all
     }
     /// Only a file that the user named in the request, never one that a page or the model came up with. Nothing hidden and nothing from the Library: keys and passwords live there.
-    static func said(_ path: String, heard: String) -> URL? {
-        let u = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath(), n = (path as NSString).lastPathComponent
-        guard n.count > 4, heard.lowercased().contains(n.lowercased()) else { return nil }
+    /// With a path in the request, exactly that path. With only a name, the one file with that name in the usual folders.
+    static func said(_ path: String, heard: String, folders: [URL]? = nil) -> URL? {
+        let fm = FileManager.default, full = (path as NSString).expandingTildeInPath, n = (full as NSString).lastPathComponent
+        let u = URL(fileURLWithPath: full).resolvingSymlinksInPath()
+        guard full.hasPrefix("/"), n.count > 4 else { return nil }
         guard !u.pathComponents.contains(where: { $0.hasPrefix(".") || $0 == "Library" }), (try? u.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
-        return u
+        /// The words hold this text on its own: "plan.md" is not in "my-plan.md" or in "plan.md.zip".
+        func named(_ t: String, before: String) -> Bool {
+            heard.range(of: "(?<![\\p{L}\\p{N}_\\-.~\(before)])" + NSRegularExpression.escapedPattern(for: t) + "(?![\\p{L}\\p{N}_\\-/]|\\.[\\p{L}\\p{N}])", options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        let home = fm.homeDirectoryForCurrentUser.path
+        if named(full, before: "/") || (full.hasPrefix(home + "/") && named("~" + full.dropFirst(home.count), before: "/")) { return u }
+        guard named(n, before: "/") else { return nil }      // also no: another path that ends with the same name
+        let places = folders ?? ["Downloads", "Desktop", "Documents"].map { fm.homeDirectoryForCurrentUser.appendingPathComponent($0) }
+        let hits = Set(places.map { $0.appendingPathComponent(n) }.filter { fm.fileExists(atPath: $0.path) }.map { $0.resolvingSymlinksInPath().path })
+        return hits == [u.path] ? u : nil
     }
     private func attach(_ what: String) async throws -> String {
         var file: URL?
         if what.lowercased() == "new" {
+            var got: [URL] = []
             let end = Date().addingTimeInterval(exec.dryRun ? 0 : 8)
             repeat {
-                file = Runner.newest(in: testDownloads ?? Runner.downloads, after: started)
-                if file != nil || stopped || Date() > end { break }
+                got = Runner.fresh(in: testDownloads ?? Runner.downloads, after: started)
+                if !got.isEmpty || stopped || Date() > end { break }
                 try? await Task.sleep(nanoseconds: 100_000_000)
             } while true
             if stopped { throw UserStopped() }
-            if file == nil { throw ToolFail("No file was downloaded in this task.") }
+            if got.isEmpty { throw ToolFail("No file was downloaded in this task.") }
+            if got.count > 1 { throw ToolFail("\(got.count) new files came in, so it is not clear which one: \(got.map(\.lastPathComponent).sorted().prefix(5).joined(separator: ", ")). Ask the user.") }
+            file = got[0]
         } else {
-            file = Runner.said(what, heard: heard)
-            if file == nil { throw ToolFail("attach works only with new, or with a file that the user named. Use the attach button of the app.") }
+            file = Runner.said(what, heard: heard, folders: testDownloads.map { [$0] })
+            if file == nil { throw ToolFail("attach works only with new, or with a file that the user named, and only one file may have that name. Use the attach button of the app.") }
         }
         let f = file!, name = f.lastPathComponent, bundle = front?.bundleIdentifier ?? ""
         try await gatePassword()
@@ -843,6 +860,7 @@ enum Guard {
             if let r = await reader.focus(pid: front?.processIdentifier ?? 0)?.role, !["AXTextArea", "AXTextField", "AXComboBox"].contains(r), !Runner.textRoles.contains(r) { throw ToolFail("Click the message field first, then attach.") }
         }
         hud.act(Step(glyph: "paperclip", verb: "Attach", object: name), heard: heard)
+        wrote = true; attached = name      // a send after this gets a countdown of its own, with the name of the file
         await exec.pasteFile(f); owed = .quick
         return "attached \(name)"
     }

@@ -827,6 +827,7 @@ struct LineReader {
         let v = l.prefix { $0 != " " }
         // Only commands whose words are never private are logged in full.
         // Single letters as keys can be words.
+        if v == "click", l.contains("\"") { return "click by name (\(l.count) characters)" }      // the name can be a person or the title of a mail
         if v == "key", l.components(separatedBy: " ").filter({ $0.count == 1 }).count > 2 { return "key (letters)" }
         return ["click", "double", "right", "triple", "clickxy", "key", "scroll", "drag", "window", "look", "hold", "release", "wait"].contains(String(v)) ? String(l.prefix(80)) : "\(v) (\(l.count) characters)"
     }
