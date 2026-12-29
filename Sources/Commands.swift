@@ -146,12 +146,15 @@ enum Guard {
     /// Anything else gets a countdown: a page that fools the model could send what is on the screen away in a link.
     static let knownHosts: Set<String> = ["www.google.com", "google.com", "maps.google.com", "mail.google.com", "calendar.google.com", "drive.google.com", "www.youtube.com", "youtube.com", "music.youtube.com", "www.bing.com", "duckduckgo.com", "en.wikipedia.org", "maps.apple.com", "github.com", "www.amazon.com", "x.com", "www.reddit.com", "open.spotify.com", "www.openstreetmap.org"]
     static func carriesData(_ u: URL, heard: String) -> Bool {
-        let host = (u.host ?? "").lowercased(), words = heard.lowercased(), all = u.absoluteString.lowercased()
+        let host = (u.host ?? "").lowercased(), words = heard.lowercased()
         guard u.user == nil, u.password == nil else { return true }
         if knownHosts.contains(host) {
             // These sites can pass a visitor on to another one.
-            let rest = all.dropFirst(8), path = u.path.lowercased()
-            return rest.contains("://") || rest.contains("%3a%2f") || rest.contains("%253a") || ["/url", "/redirect", "/amp", "/l.php"].contains { path == $0 || path.hasPrefix($0 + "/") }
+            var rest = String(u.absoluteString.dropFirst((u.scheme?.count ?? 0) + 3)).lowercased()
+            for _ in 0..<5 { guard let d = rest.removingPercentEncoding?.lowercased(), d != rest else { break }; rest = d }
+            let path = u.path.lowercased()
+            return rest.contains("//") || rest.contains("http:") || rest.contains("https:") || rest.contains("\\") || rest.contains("%") && rest.contains("%2f")
+                || ["/url", "/redirect", "/amp", "/l", "/l.php", "/ck", "/link", "/linkredirect", "/login", "/out", "/gp/redirect.html"].contains { path == $0 || path.hasPrefix($0 + "/") }
         }
         // Only name.com, www.name.com or m.name.com: a longer name can carry data too, and name.github.io belongs to anybody.
         var p = host.split(separator: ".").map(String.init)
@@ -164,13 +167,21 @@ enum Guard {
         return !(p[0].count >= 3 && said.contains(p[0]) && (["com", "org", "net"].contains(p[p.count - 1]) || p[p.count - 1].count == 2))
     }
     static func pastes(_ t: String) -> Bool { ["paste", "wklej", "einsetzen", "einfügen", "coller", "pegar", "incolla", "لصق"].contains { t.lowercased().contains($0) } }
-    /// What stands in the address bar: an address, or words to search for.
-    @MainActor static func typedAddress(_ t: String) -> URL? {
-        let v = t.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !v.isEmpty, !v.contains(" ") else { return nil }
-        if let u = Executor.webURL(v) { return u }
-        guard !v.contains("://"), v.prefix(while: { $0 != "/" && $0 != "?" }).contains(".") else { return nil }
-        return Executor.webURL("https://" + v)
+    /// Return in the address bar: does what stands there need a countdown? Words to search for do not. What looks like an address but cannot be read does.
+    @MainActor static func opensAddress(_ t: String, heard: String) -> Bool {
+        let v = t.trimmingCharacters(in: .whitespacesAndNewlines), low = v.lowercased()
+        let head = String(low.prefix { !"/?#\\".contains($0) })
+        guard !head.isEmpty else { return !v.isEmpty }
+        let web = low.hasPrefix("http:") || low.hasPrefix("https:")
+        if !web {
+            if head.contains(where: \.isWhitespace) { return false }          // "soup near me", "site:bbc.co.uk soup"
+            if head.contains(":") || head.contains("@") { return true }      // javascript:, file:, a port, a name before the site
+            guard head.contains(where: { ".。．｡".contains($0) }) else { return head.count < v.count }      // "a/b" can be a machine on this network
+            let last = head.split(whereSeparator: { ".。．｡".contains($0) }).last ?? ""
+            if last.allSatisfy(\.isNumber) { return head.split(separator: ".").count == 4 || head.count < v.count }      // 3.14 is a number
+        }
+        guard let u = Executor.webURL((web ? v : "https://" + v).replacingOccurrences(of: " ", with: "%20")) else { return true }
+        return carriesData(u, heard: heard)
     }
     /// The first word of a button that runs what is written, in an app for scripts.
     static func runsScript(_ t: String) -> Bool { ["run", "play", "test", "build", "start", "execute", "uruchom", "تشغيل"].contains(t.lowercased().split(whereSeparator: { !$0.isLetter }).first.map(String.init) ?? "") }
@@ -438,6 +449,8 @@ enum Guard {
     func worst(_ labels: [Guard.Seen]) -> Guard.Level {
         let l = Guard.worst(labels)
         if l.isFree, unsent, let s = labels.first(where: { Guard.sendsText($0.text) }) { return .countdown(s.text) }
+        // Pasted text can hold a Return, and a terminal runs it.
+        if l.isFree, Guard.runsText(testFront?() ?? front?.bundleIdentifier ?? ""), labels.contains(where: { $0.text.count < 40 && Guard.pastes($0.text) }) { return .countdown("Run in Terminal") }
         if l.isFree, Guard.runners.contains(testFront?() ?? front?.bundleIdentifier ?? ""), let s = labels.first(where: { Guard.runsScript($0.text) }) { return .countdown("Run: " + s.text) }
         return l
     }
@@ -449,7 +462,7 @@ enum Guard {
         case .never(let what): throw ToolFail("Tayyar never pays or buys. Tell the user to press \"\(what)\" themself.")
         case .countdown(let what):
             if Guard.kind(what) == "send", let by, await mineOnly(by) { Log.write("no countdown: an email only to the user"); return false }
-            if let p = pass, Guard.sameKind(p, what) { pass = nil; return false }
+            if let p = pass, Guard.kind(what) != "address", Guard.sameKind(p, what) { pass = nil; return false }      // an address always shows its real site
             try await countdown(what)
             return true
         }
@@ -536,6 +549,18 @@ enum Guard {
     private func gateSpace(_ f: ScreenReader.Focus?) async throws {
         if !Runner.textRoles.contains(f?.role ?? ""), !["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"].contains(f?.role ?? "") { try await gateFiles() }
     }
+    /// In a browser, outside a page: Return with any other key opens what stands in the address bar. True when a countdown ran.
+    private func gateAddress(_ bundle: String, _ f: ScreenReader.Focus?) async throws -> Bool {
+        guard Instant.browsers.contains(where: { bundle.hasPrefix($0) }) else { return false }
+        if let f, !Guard.opensAddress(f.value, heard: heard) { return false }
+        try await countdown("Open the address in the address bar")
+        return true
+    }
+    /// Shift+Return: a new line in a text, a press on a button, a new window from the address bar.
+    private func gateShiftReturn(_ f: ScreenReader.Focus?) async throws {
+        if !exec.dryRun, await reader.address(pid: front?.processIdentifier ?? 0).isEmpty, try await gateAddress(front?.bundleIdentifier ?? "", f) { return }
+        try await gateButton(f)
+    }
     func gateReturn() async throws {
         if exec.dryRun { return }
         let bundle = front?.bundleIdentifier ?? ""
@@ -543,7 +568,7 @@ enum Guard {
         let f = await reader.focus(pid: front?.processIdentifier ?? 0)
         let url = await reader.address(pid: front?.processIdentifier ?? 0)
         // The address bar is no part of a page. The same rule as for a link that Tayyar opens itself.
-        if url.isEmpty, Instant.browsers.contains(where: { bundle.hasPrefix($0) }), f == nil || Guard.typedAddress(f!.value).map({ Guard.carriesData($0, heard: heard) }) == true { try await gate(.countdown("Open the address")); return }
+        if url.isEmpty, try await gateAddress(bundle, f) { return }
         if Guard.chats.contains(bundle) || Guard.chatSites.contains(where: { url.contains($0) }), f == nil || f!.role == "AXTextArea" { try await gate(.countdown("Send the message")); return }
         try await gateButton(f)
     }
@@ -1036,7 +1061,7 @@ enum Guard {
             (c.flags.contains(.maskControl) && [46, 38, 31].contains(Int(c.code ?? 0))) || (c.flags.contains(.maskCommand) && c.code == 9) || [36, 76].contains(Int(c.code ?? 0)) }
         if termEnter { try await gate(.countdown("Run in Terminal")) }
         else if enter || spaceKey { try await gateReturn() }
-        else if combos.contains(where: { [49, 36, 76].contains(Int($0.code ?? 0)) }) { try await gateButton(await focused()) }      // with shift they press a button too
+        else if combos.contains(where: { [49, 36, 76].contains(Int($0.code ?? 0)) }) { let f = await focused(); if combos.contains(where: { [36, 76].contains(Int($0.code ?? 0)) }) { try await gateShiftReturn(f) } else { try await gateButton(f) } }      // with shift they press a button too
         // This task sends something, and new text came after the last countdown: he reads it first, whatever the app is.
         // A file waits in the message: the same, also when Claude forgot to confirm.
         if sends, !sendSeen, sending != nil, wrote { try await gate(.countdown(sending!)) }
@@ -1072,7 +1097,7 @@ enum Guard {
                     var f = await focused()
                     if !exec.dryRun { for _ in 0..<4 { try? await Task.sleep(nanoseconds: 60_000_000); f = await focused(); if f != nil { break } } }
                     let same = (front?.bundleIdentifier ?? "") == bundle, plain = c.code != 49 && !c.flags.contains(.maskShift)
-                    if same && (sendSeen || termEnter) || !plain { try await gateButton(f) } else { try await gateReturn(); if exec.dryRun { try await gateButton(f) } }
+                    if c.code != 49, !plain { try await gateShiftReturn(f) } else if same && (sendSeen || termEnter) || !plain { try await gateButton(f) } else { try await gateReturn(); if exec.dryRun { try await gateButton(f) } }
                     // The focus is not known, so it can be any button: the user sees it first.
                     if f == nil, !exec.dryRun, !(same && (sendSeen || termEnter)) { try await gate(.countdown("Press \(prettyKeys(c.label))")) }
                     if stopped { throw UserStopped() }

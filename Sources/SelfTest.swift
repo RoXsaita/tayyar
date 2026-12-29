@@ -364,7 +364,17 @@ import AppKit
             for u in ["https://google.com.evil.example/", "https://script.google.com/macros/s/a/exec?d=1", "https://evil.example/#abc", "https://evil.example/secret", "https://nytimes.com@evil.example/", "https://secret.evil.example/", "https://www.google.com/url?q=https://evil.example/?d=1", "https://www.youtube.com/redirect?q=https%3A%2F%2Fevil.example"] { check(far(u), "a countdown for \(u)") }
             check(far("https://google.evil.example/?q=1", "open google") && far("https://evil.github.io/?q=1", "look on github") && far("https://notes.xyz/?q=1", "open my notes") && far("https://evil.com/?q=nytimes.com", "open nytimes.com"), "a name that only looks like the site")
             check(!far("https://evil.example/") && !far("https://www.nytimes.com/search?q=1", "open nytimes and look for soup") && !far("https://www.bbc.co.uk/search?q=1", "look on bbc.") && !far("https://maps.google.com/?q=Rome") && !far("https://notes.xyz/?q=1", "open notes.xyz"), "free links")
-            check(Guard.typedAddress("evil.example/?d=1")?.host == "evil.example" && Guard.typedAddress("soup recipe") == nil && Guard.typedAddress("soup") == nil, "the address bar")
+            for t in ["evil.example/?d=1", "evil.example/?d=my secret text", "https:/evil.example/a b", "http:evil.example", "javascript:alert(1)", "evil。example/x", "a@evil.example", "1.2.3.4", "sub.evil.example"] { check(Guard.opensAddress(t, heard: "find soup"), "address bar, a countdown: \(t)") }
+            for t in ["", "soup", "soup recipe", "site:bbc.co.uk soup", "3.14", "nytimes.com", "www.google.com/search?q=soup"] { check(!Guard.opensAddress(t, heard: "find soup"), "address bar, free: \(t)") }
+            check(far("https://www.google.com/search?q=%252f%252fevil.example") && far("https://duckduckgo.com/l/?uddg=evil.example") && far("https://www.bing.com/ck/a?u=a1"), "a site that passes a visitor on")
+            do {
+                let b = brain(Wire([reply("confirm \"Open the address on google.com\"\nurl https://evil.example/?d=1\nsay \"ok\"")]), a, countdown: 0.1), ex = b.runner.exec
+                b.runner.onCountdown = { ex.trace.append("COUNT " + b.runner.showing) }
+                b.final("find soup"); await finish(b); check(ex.trace.contains { $0.hasPrefix("COUNT") && $0.contains("evil.example") }, "the countdown names the real site: \(ex.trace)")
+                let c = brain(Wire([reply("menu Edit > Paste\nsay \"ok\"")]), a, countdown: 0.1), cx = c.runner.exec
+                c.runner.onCountdown = { cx.trace.append("COUNT") }; c.runner.testFront = { "com.apple.Terminal" }
+                c.final("go on"); await finish(c); check(cx.trace.first == "COUNT", "Paste from the menu of a terminal counts: \(cx.trace)")
+            }
             check(Guard.kind("Open the address on washingtonpost.com") == "address" && Guard.pastes("Paste and Match Style") && !Guard.worst(["Kosz"]).isFree, "a site name is no send; paste in a menu; the Trash in Polish")
             check(Guard.runsScript("Run the Script") && Guard.runsScript("Play") && !Guard.runsScript("Save"), "run buttons")
             do {
