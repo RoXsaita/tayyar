@@ -446,7 +446,7 @@ enum Guard {
         try await gatePassword()
         // Text with more than one line is pasted, so a new line sends nothing. Only a terminal runs it.
         if t.contains(where: \.isNewline), Guard.terminals.contains(front?.bundleIdentifier ?? ""), !exec.dryRun { try await gate(.countdown("Run in Terminal")) }
-        if t.contains(" ") { try await gateButton(await focused()) }      // a space presses the button that has the focus
+        if t.contains(" ") { let f = await focused(); try await gateButton(f); try await gateSpace(f) }      // a space presses the button that has the focus
     }
     private func focused() async -> ScreenReader.Focus? { exec.dryRun ? testFocus?() : await reader.focus(pid: front?.processIdentifier ?? 0) }
     private func gateButton(_ f: ScreenReader.Focus?) async throws {
@@ -455,10 +455,16 @@ enum Guard {
 
     /// Return runs a command in a terminal, sends a message in a chat, and presses the button that has the focus.
     /// While a file waits in the message, a return, a click or a space can send it, also on a button without a name: the user sees the file names first.
-    private func gateFiles() async throws {
-        guard !attached.isEmpty, !sendSeen else { return }
+    /// True when a countdown ran just now.
+    @discardableResult private func gateFiles() async throws -> Bool {
+        guard !attached.isEmpty, !sendSeen else { return false }
         let what = sending ?? "Send the file"
-        try await gate(.countdown(what)); pass = what      // one countdown for one step
+        let ran = try await gate(.countdown(what)); pass = what      // one countdown for one step
+        return ran
+    }
+    /// A space in a text is a letter. Anywhere else it is a press, also when Tayyar cannot tell where the focus is.
+    private func gateSpace(_ f: ScreenReader.Focus?) async throws {
+        if !Runner.textRoles.contains(f?.role ?? ""), !["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"].contains(f?.role ?? "") { try await gateFiles() }
     }
     func gateReturn() async throws {
         if exec.dryRun { return }
@@ -513,16 +519,8 @@ enum Guard {
             owed = .page(p.pid, p.before, p.host)
             return "OK"
         case .click(let t, let count, let right):
-            if !attached.isEmpty, !right {
-                var text = false
-                switch t {
-                case .id(let i): text = Runner.textRoles.contains(known[i]?.role ?? "")
-                case .xy: if !exec.dryRun, let p = try? await place(t) { text = await reader.isText(at: p) }
-                }
-                if !text { try await gateFiles() }
-            }
             let r = try await click(t, count, right)
-            if case .id(let i) = t, sendSeen, Guard.kind(known[i]?.label ?? "") == "send" { attached = [] }      // it went out
+            if !right, case .id(let i) = t, sendSeen, let e = known[i], e.role == "button", Guard.kind(e.label) == "send", !Guard.label(e.label, button: true).isFree { attached = [] }      // a real send button: it went out. When unsure, the next countdown names the files again
             return r
         case .press: throw ToolFail("click needs an id.")      // never here: see above
         case .attach(let what): return try await attach(what)
@@ -696,8 +694,10 @@ enum Guard {
         if Guard.kind(name) != "send" { ownDraft = nil }      // it could add a person
         if !right, Runner.startsDownload(name) { started = Date() }      // attach new takes only what comes after this click
         defer { ownDraft = nil }
+        var toText = false      // into a text field: nothing is sent by that
+        if case .id(let i) = t { toText = Runner.textRoles.contains(known[i]?.role ?? "") }
         hud.act(Step(glyph: right ? "contextualmenu.and.cursorarrow" : count == 2 ? "cursorarrow.click.2" : "cursorarrow.rays", verb: right ? "Right-click" : count == 2 ? "Double-click" : "Click", object: String(name.prefix(44))), heard: heard)
-        if exec.dryRun { try await gate(Guard.worst(right ? [] : labels), by: .point(.zero)); exec.trace.append("click \(t) x\(count)\(right ? " right" : "")"); lastWasClick = true; return "OK" }
+        if exec.dryRun { if !right, !toText { try await gateFiles() }; try await gate(Guard.worst(right ? [] : labels), by: .point(.zero)); exec.trace.append("click \(t) x\(count)\(right ? " right" : "")"); lastWasClick = true; return "OK" }
         var p = try await place(t)
         centre = p
         var aim: CGRect?
@@ -707,7 +707,7 @@ enum Guard {
             let sees = await reader.hits(e.ax, at: p)
             if !exec.screen.contains(p) || !sees {
                 // Something covers it, or it is off the screen: press it through accessibility.
-                if !right { try await gate(Guard.worst(labels), by: .press(e.ax)) }
+                if !right { if !toText { try await gateFiles() }; try await gate(Guard.worst(labels), by: .press(e.ax)) }
                 if count == 1, !right, await reader.press(e.ax) { owed = .quick; lastWasClick = true; return "OK" }
                 guard exec.screen.contains(p) else { throw ToolFail("e\(i) is off the screen and cannot be pressed.") }
             }
@@ -718,7 +718,9 @@ enum Guard {
         if !right {
             let seen = await reader.labels(at: p)
             if seen.contains(where: { $0.opensBox && $0.text == name }) { labels = [] }
-            if try await gate(Guard.worst(labels + seen), by: .point(p)) {
+            if case .xy = t, !attached.isEmpty { toText = await reader.isText(at: p) }
+            let files = toText ? false : try await gateFiles()
+            if try await gate(Guard.worst(labels + seen), by: .point(p)) || files {
                 // The page can change in three seconds: press only when the same thing is still at the same place.
                 let now = try await place(t), again = await reader.labels(at: p)
                 if again != seen || hypot(now.x - centre!.x, now.y - centre!.y) > 4 { throw ToolFail("The screen changed during the countdown, so nothing was pressed. Look at the new list.") }
@@ -916,7 +918,7 @@ enum Guard {
         if !codes.contains(49), let h = holdChecked, h.pid == pid, Date().timeIntervalSince(h.at) < 15 { return }
         try await gatePassword()
         if let f = await reader.focus(pid: pid), ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(f.role) { throw ToolFail("The cursor is in a text field, so a held letter would write itself. Click the game first.") }
-        if codes.contains(49) { try await gateReturn() }
+        if codes.contains(49) { try await gateReturn(); try await gateFiles() }
         holdChecked = (pid, Date())
     }
 
@@ -931,7 +933,7 @@ enum Guard {
         }
         let bundle = front?.bundleIdentifier ?? ""
         let sends = combos.contains { [36, 76].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskShift) }
-        if combos.contains(where: isRiskyCombo) { if combos.count == 1 { n = 1 }; try await gate(.countdown(sends && !attached.isEmpty ? sending ?? "Send the file" : "Press \(prettyKeys(t))"), by: combos.count == 1 && n == 1 ? .shortcut : nil) }
+        if combos.contains(where: isRiskyCombo) { if combos.count == 1 { n = 1 }; try await gate(.countdown(!attached.isEmpty && combos.allSatisfy { [36, 76].contains(Int($0.code ?? 0)) } ? sending ?? "Send the file" : "Press \(prettyKeys(t))"), by: combos.count == 1 && n == 1 ? .shortcut : nil) }
         // Return, and what a terminal takes as Return or as a paste that can hold one.
         let enter = combos.contains { [36, 76].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskCommand) && !$0.flags.contains(.maskShift) }
         let spaceKey = combos.contains { $0.code == 49 && $0.flags.isEmpty }
@@ -942,10 +944,9 @@ enum Guard {
         // This task sends something, and new text came after the last countdown: he reads it first, whatever the app is.
         // A file waits in the message: the same, also when Claude forgot to confirm.
         if sends, !sendSeen, sending != nil, wrote { try await gate(.countdown(sending!)) }
-        if sends { try await gateFiles() } else if spaceKey, !attached.isEmpty {      // space in a text is a letter, on a button it is a press
-            let f = exec.dryRun ? nil : await reader.focus(pid: front?.processIdentifier ?? 0)
-            if !Runner.textRoles.contains(f?.role ?? ""), !["AXTextArea", "AXTextField", "AXComboBox"].contains(f?.role ?? "") { try await gateFiles() }
-        }
+        if sends { try await gateFiles() }
+        // The keys before a space can move the focus to the send button, so only a single space may count as a letter.
+        else if spaceKey { if combos.count == 1, n == 1 { try await gateSpace(await focused()) } else { try await gateFiles() } }
         if combos.contains(where: { $0.char != nil || ($0.flags.isEmpty && $0.code.map { $0 < 48 } == true && $0.code != 36) }) { try await gatePassword() }
         // In Calculator, Return after a sum that ended in "=" repeats the last operation and spoils the result.
         if exec.calcHasResult, bundle == "com.apple.calculator", combos.count == 1, combos[0].flags.isEmpty, [36, 76, 24].contains(Int(combos[0].code ?? 0)) { return "OK" }
