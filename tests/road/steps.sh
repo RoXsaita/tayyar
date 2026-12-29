@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Runs steps against the hidden driving game and prints the key events that the game got.
 # steps.sh "hold up; wait 0.5" [game seconds] [extra Tayyar options]
-B=~/Library/Caches/tayyar-bench; O=$(mktemp -d); T=${TAYYAR:-$B/v34/Tayyar.app/Contents/MacOS/Tayyar}
+B=${ROADTEST_DIR:?the folder with the built roadtest game}; O=$(mktemp -d); T=${TAYYAR:?a test build: TAYYAR_DEV=1 ./build.sh}
 $B/roadtest $O/r.json 160 ${2:-6} > $O/id & G=$!
 sleep 1.2; read -r _ P _ W < $O/id
 $T --steps "$1" --into $P --win $W ${@:3} 2>&1 | grep -v "app index"

@@ -1,6 +1,6 @@
 #!/bin/zsh
 # The model drives the hidden game. drive.sh SPEED SECONDS  -> share of the time on the road
-B=~/Library/Caches/tayyar-bench; O=$(mktemp -d); T=${TAYYAR:-$B/v34/Tayyar.app/Contents/MacOS/Tayyar}
+B=${ROADTEST_DIR:?the folder with the built roadtest game}; O=$(mktemp -d); T=${TAYYAR:?a test build: TAYYAR_DEV=1 ./build.sh}
 $B/roadtest $O/r.json $1 $2 > $O/id & G=$!
 sleep 1.2; read -r _ P _ W < $O/id
 $T --run "${3:-Drive the car. Hold the gas and stay on the road until the time is over}" --into $P --win $W --name "Road Test" --shot 900x640 --no-early > $O/log 2>&1 & M=$!

@@ -24,12 +24,13 @@ A voice pilot for the Mac. You hold a key and talk; it reads the front window, p
 
 ## Safety, in code (not only in the prompt)
 
-- Countdown before a button, menu item or shortcut that sends, posts, deletes or closes; before Return in a terminal or in a chat's message field. The check reads what is really under the click at that moment. `confirm` covers only the next step, and only the same kind of step.
-- It never presses pay or buy buttons, and never types in password fields (also checked with the system's secure input state).
+- Countdown before a button, menu item or shortcut that sends, posts or deletes; before Return in a terminal, in an editor with a terminal, or in a chat's message field; before Command+R in a script app; before the Delete key outside a text; before a link that carries data to a site you did not name. Closing a window or a tab has none. The check reads what is really under the click at that moment. `confirm` covers only the next step, and only the same kind of step.
+- The checks for buttons compare words (`Guard` in `Commands.swift`): many in English, Polish and Arabic, a few in German, French, Spanish and Italian. They do not know every button.
+- It never presses pay or buy buttons that it recognises, and never types or pastes in password fields (also checked with the system's secure input state).
 - Text comes first: Tayyar writes a message or a post, then the 3-second countdown runs, then it sends.
 - A countdown waits while you talk. A failed step stops the rest of the plan.
 - Text from apps cannot close the `[screen]` block. Your words are always a block of their own.
-- The log holds times, costs and code places, not what you said, typed or saw. The history file stays on this Mac.
+- The log holds times, costs and code places, not what you said, typed or saw. The last 200 requests and answers stay on this Mac as plain text (`~/Library/Application Support/Tayyar/history.json`; Clear in the settings).
 
 ## Files
 
@@ -42,9 +43,10 @@ Settings file: `~/.config/tayyar/config.json` (keys in `Config.swift`). Sign-in:
 ## Build and test
 
 - `./build.sh` builds to `~/Library/Caches/tayyar-build`; `./build.sh install` copies to `~/Applications`.
-- `Tayyar --selftest` no screen, no network, no input events. `python3 tests/make_plans.py && Tayyar --plans --file tests/plans.json` 46 requests to the real model, nothing runs (about $0.11).
+- `Tayyar --selftest` no screen, no network, no input events. `python3 tests/make_plans.py && Tayyar --plans --file tests/plans.json` 58 requests to the real model, nothing runs (about $0.11).
 - **Fewer steps (3.8):** `click "<name>"` presses the one thing with exactly this name as soon as it is there. `attach new` puts the file that this task downloaded into the message, and `attach "<path>"` a file that you named in the request. A send after that gets the usual countdown, with the name of the file.
 - **For scripts and other agents:** `Tayyar --task "the whole task"` or `Tayyar --task - < task.txt`. It takes the whole text at once, does it on the real screen, prints the answer and ends with 0 (done), 1 (failed), 2 (stopped by the user), 3 (a question: give the whole task again with the answer in it) or 4 (another task has the screen). The questions and countdowns are as for spoken words. The user stops it with any key, a click or the talk key.
+- The other test commands (`--plans`, `--run`, `--steps`, `--ax`, `--film`, `--stt`) are only in a test build: `TAYYAR_DEV=1 ./build.sh`. A normal build refuses them, because some act without the card and the stop key.
 - `Tayyar --run "words" [--dry]` a test: as if spoken, one word each 0.26 s; `" || "` between requests continues the conversation. `--ax [--all]` reading speed. `--stt FILE`. `--status`.
 
 ## The second listener (optional): Arabic, and Arabic mixed with English

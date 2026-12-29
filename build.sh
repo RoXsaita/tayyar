@@ -5,8 +5,10 @@ set -e
 cd "${0:A:h}"
 A="${TAYYAR_OUT:-$HOME/Library/Caches/tayyar-build}/Tayyar.app"; rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 T="-target arm64-apple-macos26.0"
+# TAYYAR_DEV=1: a test build with the hidden test commands. It cannot be installed.
+D=(); if [[ -n "$TAYYAR_DEV" ]]; then D=(-D DEV); [[ "$1" != install ]] || { echo "a test build is not installed"; exit 1 }; fi
 clang -c -O2 ${=T} -fobjc-arc -fobjc-arc-exceptions Sources/Catch.m -o "$A/../Catch.o"
-swiftc ${=T} -O -swift-version 5 -enable-bare-slash-regex Sources/*.swift -import-objc-header Sources/Catch.h "$A/../Catch.o" -o "$A/Contents/MacOS/Tayyar"
+swiftc ${=T} $D -O -swift-version 5 -enable-bare-slash-regex Sources/*.swift -import-objc-header Sources/Catch.h "$A/../Catch.o" -o "$A/Contents/MacOS/Tayyar"
 cp -R Resources/AppIcon.icns Resources/fonts "$A/Contents/Resources/"
 cat > "$A/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

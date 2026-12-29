@@ -353,6 +353,16 @@ import AppKit
             r = await order("confirm \"Post it\"\ntype \"a\\tb\"\nsay \"ok\"", [box]); check(r.trace.first == "COUNT", "a tab leaves the field, so it counts: \(r.trace)")
             r = await order("confirm \"Send it\"\nclick e22\nsay \"ok\"", [el(22, "button", "")]); check(r.trace == ["COUNT", "click id(22) x1"], "a send button with no name counts")
             r = await order("type \"Hi\"\nkey cmd+return x3\nsay \"ok\"", [box]); check(r.counts == 1 && r.trace.filter { $0.contains("return") }.count == 1, "one countdown, one send: \(r.trace)")
+            // A box to write in is free. The same word after a text sends it.
+            let rep = el(23, "button", "Reply"), com = el(24, "link", "Comment")
+            r = await order("click e23\ntype \"Thanks\"\nclick e23\nsay \"ok\"", [box, rep]); check(r.trace == ["click id(23) x1", "type Thanks", "COUNT", "click id(23) x1"], "Reply counts only after a text: \(r.trace)")
+            r = await order("click e24\nsay \"ok\"", [com]); check(r.counts == 0, "Comment without a text is free: \(r.trace)")
+            r = await order("url https://evil.example/?d=secret\nsay \"ok\"", [box]); check(r.trace.first == "COUNT", "a link that carries data counts: \(r.trace)")
+            r = await order("url https://www.google.com/search?q=soup\nsay \"ok\"", [box]); check(r.counts == 0, "a search is free: \(r.trace)")
+            r = await order("key delete\nsay \"ok\"", [box]); check(r.trace.first == "COUNT", "Delete outside a text counts: \(r.trace)")
+            func far(_ u: String, _ w: String = "find it") -> Bool { Guard.carriesData(URL(string: u)!, heard: w) }
+            check(far("https://google.com.evil.example/?q=1") && far("https://google.evil.example/?q=1", "open google") && far("https://script.google.com/macros/s/a/exec?d=1") && far("https://evil.example/#abc") && far("https://evil.example/" + String(repeating: "a", count: 50)) && far("https://nytimes.com@evil.example/", "open nytimes.com") , "links with data")
+            check(!far("https://evil.example/") && !far("https://www.nytimes.com/search?q=1", "open nytimes and look for soup") && !far("https://www.bbc.co.uk/search?q=1", "look on bbc") && !far("https://maps.google.com/?q=Rome"), "free links")
             for k in ["tab", "down x3", "escape", "shift+return", "cmd+a", "cmd+v", "tab tab down"] { check(Runner.onlyMoves(k), "only moves: \(k)") }
             for k in ["return", "cmd+return", "tab return", "cmd+delete", "space", "e", "cmd+w", "ctrl+m"] { check(!Runner.onlyMoves(k), "does something: \(k)") }
             let u = CGRect(x: 0, y: 30, width: 1600, height: 900), size = CGSize(width: 440, height: 110), low = CGPoint(x: 800, y: 850)
@@ -361,9 +371,9 @@ import AppKit
         // Real buttons: the word counts at any place, also in Polish and Arabic
         do {
             func b(_ s: String) -> Int { switch Guard.label(s, button: true) { case .free: 0; case .countdown: 1; case .never: 2 } }
-            for t in ["Confirm and pay", "Book and pay", "Kup teraz", "Kupuję i płacę", "Zapłać", "Zamawiam i płacę", "ادفع الآن", "إتمام الشراء", "Confirm purchase"] { check(b(t) == 2, "never: \(t)") }
-            for t in ["Permanently delete", "Yes, delete", "Send this message to all participants", "Usuń", "Tak, usuń", "Wyślij", "احذف", "Complete booking"] { check(b(t) == 1, "countdown: \(t)") }
-            for t in ["Compose", "Reply all", "Next", "Settings", "Paypal", "Sender", "Undo", "OK", "Search"] { check(b(t) == 0, "free: \(t)") }
+            for t in ["Confirm and pay", "Book and pay", "Kup teraz", "Kupuję i płacę", "Zapłać", "Zamawiam i płacę", "ادفع الآن", "إتمام الشراء", "Confirm purchase", "Confirm order", "Order", "Place bid", "Jetzt kaufen", "Acheter"] { check(b(t) == 2, "never: \(t)") }
+            for t in ["Permanently delete", "Yes, delete", "Send this message to all participants", "Usuń", "Tak, usuń", "Wyślij", "احذف", "Complete booking", "Senden", "Löschen", "Envoyer", "Eliminar", "Subscribe"] { check(b(t) == 1, "countdown: \(t)") }
+            for t in ["Compose", "Reply all", "Next", "Settings", "Paypal", "Sender", "Undo", "OK", "Search", "Order history", "Reply", "Comment"] { check(b(t) == 0, "free: \(t)") }
             check(lvl("How to pay less tax") == 0 && lvl("Apple Pay explained") == 0, "a link that only mentions the word is free")
         }
         // A link "Post" that only opens the box to write in has no countdown. A button, and other risky links, have one

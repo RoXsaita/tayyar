@@ -144,7 +144,7 @@ final class Listener {
 
     // MARK: two listeners
 
-    /// How sure the first listener is of its words. On his voice, 23 Dec 2026: 0.04 to 0.38 for Arabic, 0.46 to 0.97 for English.
+    /// How sure the first listener is of its words. On one voice: 0.04 to 0.38 for Arabic, 0.46 to 0.97 for English.
     var sureness: Double { let n = sure.reduce(0) { $0 + $1.1 }; return n > 0 ? sure.reduce(0) { $0 + $1.0 * $1.1 } / n : 1 }
     @MainActor private var twice: Bool { let r = Ears.shared.ready; return second && r }
     @MainActor private var unsure: Bool { twice && !sure.isEmpty && sureness < 0.42 }

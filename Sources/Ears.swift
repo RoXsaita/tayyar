@@ -53,7 +53,7 @@ import Foundation
         id += 1; let me = id
         // How much sound Whisper looks at, in steps of 20 ms. Only multiples of 256, or all 1500: with another number it also reads
         // what the job before left in its memory, and then the answer is wrong. For the words it needs all, or it drops the start of
-        // a sentence; the rough words, for the card while he talks, need less. For the language the first 10 or 15 seconds are enough. (Measured on his voice, 23 Dec 2026.)
+        // a sentence; the rough words, for the card during the talking, need less. For the language the first 10 or 15 seconds are enough. (Measured on his voice, 23 Dec 2026.)
         let look: Int32 = words ? (rough && s.count < 1000 * 320 ? 1024 : 1500) : s.count > 512 * 320 ? 768 : 512
         var d = Data(); for v in [0x53524145, me, words ? 1 : 0, 0, look, Int32(s.count)] as [Int32] { withUnsafeBytes(of: v) { d.append(contentsOf: $0) } }
         s.withUnsafeBytes { d.append(contentsOf: $0) }

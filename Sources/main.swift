@@ -478,6 +478,12 @@ let args = CommandLine.arguments
 if args.count > 3, args[1] == "--keyguard" { KeyGuard.main(pid: pid_t(args[2]) ?? 0, only: args[3] == "only") }
 func option(_ n: String) -> String? { args.firstIndex(of: n).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
 if args.count > 1, args[1].hasPrefix("--") {
+    #if !DEV
+    // The test commands act or read without the card and the stop key, so only a test build has them (TAYYAR_DEV=1 ./build.sh).
+    if !["--selftest", "--task", "--status"].contains(args[1]) || args.dropFirst(2).contains(where: { ["--into", "--win", "--shot", "--name"].contains($0) }) {
+        print("usage: Tayyar [--task TEXT | --task - < FILE | --selftest | --status]"); exit(1)
+    }
+    #endif
     Log.echo = true
     Task { @MainActor in
         switch args[1] {
@@ -537,7 +543,7 @@ if args.count > 1, args[1].hasPrefix("--") {
             }
             for (k, say) in given.components(separatedBy: " || ").enumerated() {
                 if k > 0 { try? await Task.sleep(nanoseconds: 1_200_000_000) }
-                if esc.took { print("stopped: Stopped"); exit(2) }            // his key or click ends all of it
+                if esc.took { print("stopped: Stopped"); exit(2) }            // a key or a click ends all of it
                 b.keyDown()
                 let words = say.split(separator: " ").map(String.init)
                 for i in 1...max(1, words.count) {

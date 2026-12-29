@@ -127,13 +127,36 @@ enum Cmd: Equatable {
 enum Guard {
     enum Level { case free, countdown(String), never(String); var isFree: Bool { if case .free = self { return true }; return false } }
 
-    static let pay = ["kup", "kupuję", "zapłać", "płacę", "zapłacę", "zamawiam", "przelej", "ادفع", "الدفع", "دفع", "اشتر", "اشتري", "شراء", "buy", "pay", "purchase", "place order", "place your order", "checkout", "check out", "order now", "subscribe and pay", "confirm payment", "transfer", "send money", "buy now", "complete order", "complete purchase"]
+    static let pay = ["kup", "kupuję", "zapłać", "płacę", "zapłacę", "zamawiam", "przelej", "ادفع", "الدفع", "دفع", "اشتر", "اشتري", "شراء", "buy", "pay", "purchase", "place order", "place your order", "checkout", "check out", "order now", "subscribe and pay", "confirm payment", "transfer", "send money", "buy now", "complete order", "complete purchase", "confirm order", "confirm purchase", "submit order", "place bid", "bid now", "confirm bid", "donate"]
+    /// Only as the whole label: "Order history" is free.
+    static let payExact: Set<String> = ["order", "bid", "bestellen", "commander", "ordina", "pedir"]
     static let risky = ["send", "post", "publish", "submit", "delete", "remove", "erase", "empty", "discard", "unsubscribe", "sign out", "log out",
-                        "move to trash", "move to bin", "trash", "bin", "tweet", "deploy", "merge", "invite", "share now", "schedule send", "archive repository", "uninstall", "reset", "sign in", "log in", "sign up", "create account", "continue with google", "continue with apple", "allow", "authorize", "authorise", "grant access", "call", "start call", "video call", "facetime", "تسجيل الدخول", "السماح", "اتصال", "إرسال", "حذف", "نشر",
+                        "move to trash", "move to bin", "trash", "bin", "tweet", "deploy", "merge", "invite", "share now", "schedule send", "archive repository", "subscribe", "run script", "uninstall", "reset", "sign in", "log in", "sign up", "create account", "continue with google", "continue with apple", "allow", "authorize", "authorise", "grant access", "call", "start call", "video call", "facetime", "تسجيل الدخول", "السماح", "اتصال", "إرسال", "حذف", "نشر",
                         "book now", "complete booking", "confirm booking", "usuń", "skasuj", "wyślij", "opublikuj", "publikuj", "udostępnij", "zaloguj", "wyloguj", "zezwól", "zadzwoń", "zaproś", "odinstaluj", "احذف", "مسح", "امسح", "ارسال", "ارسل", "أرسل", "انشر", "سماح", "تسجيل الخروج"]
     /// On a real button these count at any place: "Confirm and pay", "Permanently delete".
-    static let payAnywhere: Set<String> = ["buy", "pay", "purchase", "checkout", "kup", "kupuję", "zapłać", "płacę", "zapłacę", "zapłaty", "ادفع", "الدفع", "دفع", "اشتر", "اشتري", "شراء", "الشراء"]
-    static let riskyAnywhere: Set<String> = ["send", "publish", "delete", "erase", "remove", "wyślij", "opublikuj", "usuń", "skasuj", "إرسال", "ارسال", "ارسل", "أرسل", "حذف", "احذف", "نشر", "انشر"]
+    static let payAnywhere: Set<String> = ["buy", "pay", "purchase", "checkout", "kup", "kupuję", "zapłać", "płacę", "zapłacę", "zapłaty", "ادفع", "الدفع", "دفع", "اشتر", "اشتري", "شراء", "الشراء",
+                                           "kaufen", "bezahlen", "zahlungspflichtig", "acheter", "payer", "comprar", "pagar", "acquista", "paga"]
+    static let riskyAnywhere: Set<String> = ["send", "publish", "delete", "erase", "remove", "wyślij", "opublikuj", "usuń", "skasuj", "إرسال", "ارسال", "ارسل", "أرسل", "حذف", "احذف", "نشر", "انشر",
+                                             "senden", "absenden", "löschen", "veröffentlichen", "envoyer", "supprimer", "publier", "enviar", "eliminar", "borrar", "publicar", "invia", "elimina", "pubblica"]
+    /// These open a box to write in, or send what is written in it. They count when text was written and not sent yet.
+    static let afterText: Set<String> = ["reply", "reply all", "comment", "add comment", "odpowiedz", "skomentuj", "dodaj komentarz", "antworten", "kommentieren", "répondre", "commenter", "responder", "comentar", "rispondi", "commenta", "رد", "الرد", "تعليق", "علق"]
+    static func sendsText(_ t: String) -> Bool { afterText.contains(t.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)) }
+
+    /// Web addresses that Tayyar opens at once. Any other address that carries data (a query, or a long path) gets a countdown, unless the user named the site:
+    /// a page that fools the model could send what is on the screen away in a link.
+    static let knownHosts: Set<String> = ["www.google.com", "google.com", "maps.google.com", "mail.google.com", "calendar.google.com", "drive.google.com", "translate.google.com", "www.youtube.com", "youtube.com", "music.youtube.com", "www.bing.com", "duckduckgo.com", "en.wikipedia.org", "maps.apple.com", "github.com", "www.amazon.com", "x.com", "www.reddit.com", "open.spotify.com", "www.openstreetmap.org"]
+    static func carriesData(_ u: URL, heard: String) -> Bool {
+        let host = (u.host ?? "").lowercased()
+        if knownHosts.contains(host) { return false }
+        guard u.query?.isEmpty == false || u.fragment?.isEmpty == false || u.path.count > 40 || u.user != nil || host.count > 40 else { return false }
+        let words = heard.lowercased(); if words.contains(host) { return false }
+        let p = host.split(separator: ".").map(String.init), short: Set<String> = ["co", "com", "org", "net", "gov", "ac", "edu"]
+        guard p.count >= 2, u.user == nil else { return true }
+        // The name that somebody registered, never a part in front of it: google.evil.example is evil.
+        let name = p.count >= 3 && short.contains(p[p.count - 2]) ? p[p.count - 3] : p[p.count - 2]
+        let said = Set(words.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "-" }).map(String.init))
+        return name.count < 3 || !said.contains(name)
+    }
 
     static func label(_ text: String, button: Bool = false) -> Level {
         let t = " " + text.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : " " }.joined().split(separator: " ").joined(separator: " ") + " "
@@ -146,6 +169,7 @@ enum Guard {
         }
         // A short label is a button. A long one is a row of text that only mentions the word.
         guard t.split(separator: " ").count <= 5 else { return .free }
+        if payExact.contains(t.trimmingCharacters(in: .whitespaces)) { return .never(text) }
         for p in pay where t.hasPrefix(" " + p + " ") { return .never(text) }
         for r in risky where t.hasPrefix(" " + r + " ") { return .countdown(text) }
         return .free
@@ -168,7 +192,7 @@ enum Guard {
     /// The kind of a risky step. A countdown for "Send the email" does not cover a Delete button.
     static func kind(_ s: String) -> String? {
         let t = s.lowercased()
-        for (k, w) in [("delete", ["delet", "trash", "remov", "eras", "empty", "discard", " bin", "⌘⌫", "حذف", "usuń", "skasuj", "مسح"]), ("send", ["send", "post", "publish", "submit", "tweet", "repl", "message", "share", "invite", "⌘↩", "⇧⌘d", "إرسال", "ارسال", "نشر", "wyślij", "publikuj", "udostępnij", "zaproś", "ارسل", "أرسل", "انشر"]),
+        for (k, w) in [("delete", ["delet", "trash", "remov", "eras", "empty", "discard", " bin", "⌘⌫", "⌫", "⌦", "lösch", "supprim", "elimin", "borrar", "حذف", "usuń", "skasuj", "مسح"]), ("send", ["send", "post", "publish", "submit", "tweet", "repl", "comment", "senden", "envoy", "enviar", "publi", "veröffentl", "invia", "pubblica", "antwort", "répond", "respond", "rispond", "odpowied", "koment", "رد", "تعليق", "message", "share", "invite", "⌘↩", "⇧⌘d", "إرسال", "ارسال", "نشر", "wyślij", "publikuj", "udostępnij", "zaproś", "ارسل", "أرسل", "انشر"]),
                        ("run", ["run", "terminal", "command"]), ("access", ["sign in", "log in", "sign up", "account", "continue with", "allow", "authori", "access", "تسجيل الدخول", "سماح", "zaloguj", "zezwól"]), ("call", ["call", "facetime", "اتصال", "zadzwoń"])] where w.contains(where: { (" " + t).contains($0) }) { return k }
         return nil
     }
@@ -181,7 +205,12 @@ enum Guard {
     static let chats: Set<String> = ["com.apple.MobileSMS", "net.whatsapp.WhatsApp", "com.tinyspeck.slackmacgap", "ru.keepcoder.Telegram", "com.tdesktop.Telegram", "com.hnc.Discord", "com.microsoft.teams2", "com.facebook.archon", "org.whispersystems.signal-desktop"]
     static let chatSites = ["web.whatsapp.com", "instagram.com/direct", "messenger.com", "facebook.com/messages", "linkedin.com/messaging", "app.slack.com", "web.telegram.org", "teams.microsoft.com", "discord.com/channels", "x.com/messages", "x.com/i/chat"]
 
-    static let terminals: Set<String> = ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty", "net.kovidgoyal.kitty"]
+    static let terminals: Set<String> = ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", "org.tabby"]
+    /// Editors with a terminal inside. Return there gets the countdown too, because Tayyar cannot always tell the two apart.
+    static let editors: Set<String> = ["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "dev.zed.Zed"]
+    /// Apps where Command+R runs what is written.
+    static let runners: Set<String> = ["com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts", "com.apple.dt.Xcode"]
+    static func runsText(_ bundle: String) -> Bool { terminals.contains(bundle) || editors.contains(bundle) }
 }
 
 /// Runs commands on the Mac. Each action leaves a wait that the next one pays, so the last step of a task ends at once.
@@ -195,7 +224,10 @@ enum Guard {
     var stopped: Bool { get { exec.stopped } set { exec.stopped = newValue } }
     private var armed: String?                    // a confirm: its countdown runs right before the step that needs it, when the text is already there to read
     private var pass: String?                     // the countdown that the user let pass, while that one step runs
-    private var sending: String?, wrote = false   // this task sends something; text was written since the last countdown
+    private var sending: String?                  // this task sends something
+    private var unsentAt = Date.distantPast       // when text was written that is not sent yet, also in an earlier task
+    private var unsent: Bool { Date().timeIntervalSince(unsentAt) < 600 }
+    private var wrote = false { didSet { if wrote { unsentAt = Date() } } }      // text was written since the last countdown
     var isListening: () -> Bool = { false }       // the user is talking: a countdown waits
     var countdownSeconds = 3.0
     var countdownActive = false, countdownStopped = false
@@ -357,7 +389,7 @@ enum Guard {
             }
             if countdownStopped || stopped || Task.isCancelled { throw UserStopped() }
             if let app, front?.processIdentifier != app { throw ToolFail("Another app came to the front while Tayyar waited for the yes, so nothing was done.") }
-            if Guard.kind(words) == "send" { sendSeen = true }; if sending == nil || Guard.kind(words) == "send" { wrote = false }      // a countdown for something else does not cover the text
+            if Guard.kind(words) == "send" { sendSeen = true; unsentAt = .distantPast }; if sending == nil || Guard.kind(words) == "send" { wrote = false }      // a countdown for something else does not cover the text
             Log.write("the answer was yes")
             hud.show("◆ \(what)", heard)
             return
@@ -379,8 +411,15 @@ enum Guard {
         }
         if countdownStopped || stopped || Task.isCancelled || isListening() { throw UserStopped() }
         if let app, front?.processIdentifier != app { throw ToolFail("Another app came to the front during the countdown, so nothing was done.") }
-        if Guard.kind(words) == "send" { sendSeen = true }; if sending == nil || Guard.kind(words) == "send" { wrote = false }      // a countdown for something else does not cover the text
+        if Guard.kind(words) == "send" { sendSeen = true; unsentAt = .distantPast }; if sending == nil || Guard.kind(words) == "send" { wrote = false }      // a countdown for something else does not cover the text
         Log.write("countdown passed")
+    }
+
+    /// The labels under a click. "Reply" and "Comment" count when text waits that was not sent yet.
+    func worst(_ labels: [Guard.Seen]) -> Guard.Level {
+        let l = Guard.worst(labels)
+        if l.isFree, unsent, let s = labels.first(where: { Guard.sendsText($0.text) }) { return .countdown(s.text) }
+        return l
     }
 
     /// True when a countdown ran just now, so the screen can be another one.
@@ -450,12 +489,12 @@ enum Guard {
     func gateTyping(_ t: String) async throws {
         try await gatePassword()
         // Text with more than one line is pasted, so a new line sends nothing. Only a terminal runs it.
-        if t.contains(where: \.isNewline), Guard.terminals.contains(front?.bundleIdentifier ?? ""), !exec.dryRun { try await gate(.countdown("Run in Terminal")) }
+        if t.contains(where: \.isNewline), Guard.runsText(front?.bundleIdentifier ?? ""), !exec.dryRun { try await gate(.countdown("Run in Terminal")) }
         if t.contains(" ") { let f = await focused(); try await gateButton(f); try await gateSpace(f) }      // a space presses the button that has the focus
     }
     private func focused() async -> ScreenReader.Focus? { exec.dryRun ? testFocus?() : await reader.focus(pid: front?.processIdentifier ?? 0) }
     private func gateButton(_ f: ScreenReader.Focus?) async throws {
-        if let f, ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(f.role) { try await gate(Guard.label(f.label, button: f.role != "AXLink"), by: .focused) }
+        if let f, ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(f.role) { try await gate(worst([Guard.Seen(text: f.label, button: f.role != "AXLink")]), by: .focused) }
     }
 
     /// Return runs a command in a terminal, sends a message in a chat, and presses the button that has the focus.
@@ -474,7 +513,7 @@ enum Guard {
     func gateReturn() async throws {
         if exec.dryRun { return }
         let bundle = front?.bundleIdentifier ?? ""
-        if Guard.terminals.contains(bundle) { try await gate(.countdown("Run in Terminal")); return }
+        if Guard.runsText(bundle) { try await gate(.countdown("Run in Terminal")); return }
         let f = await reader.focus(pid: front?.processIdentifier ?? 0)
         let url = await reader.address(pid: front?.processIdentifier ?? 0)
         if Guard.chats.contains(bundle) || Guard.chatSites.contains(where: { url.contains($0) }), f == nil || f!.role == "AXTextArea" { try await gate(.countdown("Send the message")); return }
@@ -520,6 +559,7 @@ enum Guard {
                    let chip = Runner.ownChip(await reader.recipients(pid: a.processIdentifier), me: me) { ownDraft = (Date(), chip) }
                 return r
             }
+            if let link = Executor.webURL(u), Guard.carriesData(link, heard: heard) { try await gate(.countdown("Open \(link.host ?? "the page") with data in the address")) }
             let p = try exec.startURL(u)
             owed = .page(p.pid, p.before, p.host)
             return "OK"
@@ -600,6 +640,7 @@ enum Guard {
             return "OK"
         case .drag(let a, let b):
             let p = try await place(a), q = try await place(b)
+            if !exec.dryRun { try await gate(Guard.worst(await reader.labels(at: q))) }      // a drop on the Trash deletes
             hud.act(Step(glyph: "hand.draw.fill", verb: "Drag"), heard: heard)
             await exec.drag(p, q)
             owed = .quick
@@ -702,7 +743,7 @@ enum Guard {
         var toText = false      // into a text field: nothing is sent by that
         if case .id(let i) = t { toText = Runner.textRoles.contains(known[i]?.role ?? "") }
         hud.act(Step(glyph: right ? "contextualmenu.and.cursorarrow" : count == 2 ? "cursorarrow.click.2" : "cursorarrow.rays", verb: right ? "Right-click" : count == 2 ? "Double-click" : "Click", object: String(name.prefix(44))), heard: heard)
-        if exec.dryRun { if !right, !toText { try await gateFiles() }; try await gate(Guard.worst(right ? [] : labels), by: .point(.zero)); exec.trace.append("click \(t) x\(count)\(right ? " right" : "")"); lastWasClick = true; return "OK" }
+        if exec.dryRun { if !right, !toText { try await gateFiles() }; try await gate(worst(right ? [] : labels), by: .point(.zero)); exec.trace.append("click \(t) x\(count)\(right ? " right" : "")"); lastWasClick = true; return "OK" }
         var p = try await place(t)
         centre = p
         var aim: CGRect?
@@ -712,7 +753,7 @@ enum Guard {
             let sees = await reader.hits(e.ax, at: p)
             if !exec.screen.contains(p) || !sees {
                 // Something covers it, or it is off the screen: press it through accessibility.
-                if !right { if !toText { try await gateFiles() }; try await gate(Guard.worst(labels), by: .press(e.ax)) }
+                if !right { if !toText { try await gateFiles() }; try await gate(worst(labels), by: .press(e.ax)) }
                 if count == 1, !right, await reader.press(e.ax) { owed = .quick; lastWasClick = true; return "OK" }
                 guard exec.screen.contains(p) else { throw ToolFail("e\(i) is off the screen and cannot be pressed.") }
             }
@@ -725,7 +766,7 @@ enum Guard {
             if seen.contains(where: { $0.opensBox && $0.text == name }) { labels = [] }
             if !attached.isEmpty { toText = await reader.isText(at: p) }      // what is really there now, not what the list said
             let files = toText ? false : try await gateFiles()
-            if try await gate(Guard.worst(labels + seen), by: .point(p)) || files {
+            if try await gate(worst(labels + seen), by: .point(p)) || files {
                 // The page can change in three seconds: press only when the same thing is still at the same place.
                 let now = try await place(t), again = await reader.labels(at: p)
                 if again != seen || hypot(now.x - centre!.x, now.y - centre!.y) > 4 { throw ToolFail("The screen changed during the countdown, so nothing was pressed. Look at the new list.") }
@@ -859,7 +900,7 @@ enum Guard {
         guard named(n, before: "/") else { return nil }      // also no: another path that ends with the same name
         let places = folders ?? ["Downloads", "Desktop", "Documents"].map { fm.homeDirectoryForCurrentUser.appendingPathComponent($0) }
         let hits = Set(places.map { $0.appendingPathComponent(n) }.filter { fm.fileExists(atPath: $0.path) }.map { $0.resolvingSymlinksInPath().path })
-        // "my secret plan.md" is another file than "plan.md": the longest name in his words wins.
+        // "my secret plan.md" is another file than "plan.md": the longest name in the words wins.
         for p in places where fm.fileExists(atPath: p.path) {
             guard let all = try? fm.contentsOfDirectory(atPath: p.path) else { return nil }      // cannot look: a full path in the request still works
             for f in all.map(\.precomposedStringWithCanonicalMapping) where f.count > n.count && f.lowercased().hasSuffix(n.precomposedStringWithCanonicalMapping.lowercased()) && named(f, before: "/") { return nil }
@@ -941,10 +982,16 @@ enum Guard {
         let bundle = front?.bundleIdentifier ?? "", pid = front?.processIdentifier
         let sends = combos.contains { [36, 76].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskShift) }
         if combos.contains(where: isRiskyCombo) { if combos.count == 1 { n = 1 }; try await gate(.countdown(!attached.isEmpty && combos.allSatisfy { [36, 76].contains(Int($0.code ?? 0)) } ? sending ?? "Send the file" : "Press \(prettyKeys(t))"), by: combos.count == 1 && n == 1 ? .shortcut : nil) }
+        // Command+R runs a script. The Delete key outside a text throws away what is selected: a mail, a file, a photo.
+        if Guard.runners.contains(bundle), combos.contains(where: { $0.code == 15 && $0.flags.contains(.maskCommand) }) { try await gate(.countdown("Run \(prettyKeys(t))")) }
+        if bundle != "com.apple.calculator", combos.contains(where: { [51, 117].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskCommand) }) {
+            let role = await focused()?.role ?? ""
+            if !Runner.textRoles.contains(role), !ScreenReader.textRoles.contains(role) { try await gate(.countdown("Delete with \(prettyKeys(t))")) }
+        }
         // Return, and what a terminal takes as Return or as a paste that can hold one.
         let enter = combos.contains { [36, 76].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskCommand) && !$0.flags.contains(.maskShift) }
         let spaceKey = combos.contains { $0.code == 49 && $0.flags.isEmpty }
-        let termEnter = Guard.terminals.contains(bundle) && combos.contains { c in
+        let termEnter = Guard.runsText(bundle) && combos.contains { c in
             (c.flags.contains(.maskControl) && [46, 38, 31].contains(Int(c.code ?? 0))) || (c.flags.contains(.maskCommand) && c.code == 9) || [36, 76].contains(Int(c.code ?? 0)) }
         if termEnter { try await gate(.countdown("Run in Terminal")) }
         else if enter || spaceKey { try await gateReturn() }
@@ -955,7 +1002,7 @@ enum Guard {
         if sends { try await gateFiles() }
         // The keys before a space can move the focus to the send button, so only a single space may count as a letter.
         else if combos.contains(where: { [49, 36, 76].contains(Int($0.code ?? 0)) }) { if combos.count == 1, n == 1 { try await gateSpace(await focused()) } else { try await gateFiles() } }
-        if combos.contains(where: { $0.char != nil || ($0.flags.isEmpty && $0.code.map { $0 < 48 } == true && $0.code != 36) }) { try await gatePassword() }
+        if combos.contains(where: { $0.char != nil || ($0.flags.subtracting(.maskShift).isEmpty && $0.code.map { $0 < 48 } == true && $0.code != 36) || ($0.flags.contains(.maskCommand) && $0.code == 9) }) { try await gatePassword() }
         // In Calculator, Return after a sum that ended in "=" repeats the last operation and spoils the result.
         if exec.calcHasResult, bundle == "com.apple.calculator", combos.count == 1, combos[0].flags.isEmpty, [36, 76, 24].contains(Int(combos[0].code ?? 0)) { return "OK" }
         exec.calcHasResult = false

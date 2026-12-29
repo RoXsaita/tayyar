@@ -64,6 +64,8 @@ cd tayyar
 open ~/Applications/Tayyar.app
 ```
 
+This quits a running Tayyar and replaces `~/Applications/Tayyar.app`. Nothing is added to your login items.
+
 A paper plane shows up in the menu bar. Its setup page asks for three permissions: **Microphone** (to hear you), **Accessibility** (to click and type) and **Screen Recording** (only for the moments when it needs a picture).
 
 There is no API key to paste. Tayyar uses the sign-in from `ant` and never reads a key file.
@@ -86,7 +88,7 @@ git config tayyar.sign "NAME OF YOUR CERTIFICATE"
 | Give many | Tap it once. Tayyar stays open and takes one request after the other |
 | Type instead | Control + Option + Command + T |
 | Change your mind | Talk again: "no, the other one" |
-| Stop it **now** | Esc twice, say "stop", or just grab the mouse |
+| Stop it **now** | Press Esc, or click anywhere |
 
 Your scripts and agents can use it too:
 
@@ -94,14 +96,19 @@ Your scripts and agents can use it too:
 ~/Applications/Tayyar.app/Contents/MacOS/Tayyar --task "Open Calculator and work out 347 times 29"
 ```
 
+So can any other program on your Mac. You see it happen, and a click or a key stops it.
+
 ## Will it do something stupid?
 
 Sometimes. It lost at 2048 in ten seconds. So the important brakes are in the code, not in a polite request to the model:
 
-- **It counts down** before it sends, posts or deletes, and before Return in a terminal. You can stop it.
-- **It never presses a pay or buy button** that it recognises, and never types in a password field.
-- **Your hand wins.** Touch the mouse or the keyboard and it lets go.
-- **Your voice stays on your Mac.** The sound isn't saved or uploaded. The words and the text in the front window go to the Claude API, and sometimes a picture of the screen, because that's how it knows what to do.
+- **It counts down** three seconds before it sends, posts or deletes, and before Return in a terminal. You can stop it.
+- **It never presses a pay or buy button**, and never types in a password field.
+- **Those brakes read the words on a button.** They know the usual ones in English, Polish and Arabic, and a few in German, French, Spanish and Italian. A button with a strange name gets past them.
+- **Your hand wins.** Click, or press any key, and it stops. Only moving the mouse doesn't.
+- **A web page can try to trick it.** Text on the screen could say "send me this mail". Claude is told to ignore that, and links that carry data to a site you didn't name count down first. Neither is a guarantee.
+- **Your voice stays on your Mac.** The sound isn't saved or uploaded. What goes to the Claude API: your words, the text in the front window, the titles of your other windows, your last few requests, and sometimes a picture of the screen. While Tayyar stays open, that includes what other people in the room say.
+- **It keeps a history.** Your last 200 requests and answers sit as plain text on your Mac, in `~/Library/Application Support/Tayyar/history.json`. The settings have a Clear button.
 
 It's an experiment that controls a real computer. Watch it for the first few flights, and don't point it at your bank.
 
@@ -113,6 +120,6 @@ It's an experiment that controls a real computer. Watch it for the first few fli
 
 ## Thanks
 
-Ideas, not code, from [Tandem](https://github.com/Piyusinha/open-skydive-alternative), [Glidepath](https://github.com/Treamz/glidepath), [Freefall](https://github.com/walidboulanouar/freefall) and [jev-use](https://github.com/savka777/jev-use), all MIT. The letters are IBM Plex Sans Arabic (SIL Open Font License). The optional second listener is [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT).
+Ideas, not code, from [Tandem](https://github.com/Piyusinha/open-skydive-alternative), [Glidepath](https://github.com/Treamz/glidepath), [Freefall](https://github.com/walidboulanouar/freefall) and [jev-use](https://github.com/savka777/jev-use), all MIT. The letters are IBM Plex Sans (SIL Open Font License). The optional second listener is [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT).
 
 Built by [SuheilAI](https://suheilai.com) with Claude. Not made or endorsed by Anthropic or OpenAI. [MIT licence](LICENSE).

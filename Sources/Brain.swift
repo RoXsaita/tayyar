@@ -229,7 +229,7 @@ struct LineReader {
     }
 
     func takeSnapshot() {
-        if let t = runner.testScreen { snapTask = Task { t }; return }      // a test never reads his windows
+        if let t = runner.testScreen { snapTask = Task { t }; return }      // a test never reads real windows
         if let f = NSWorkspace.shared.frontmostApplication { reader.wake(f) }
         let r = reader
         snapTask = Task { let s = await r.snapshot(); if !running { runner.learn(s) }; return s }      // "click Compose" is matched with the screen of now
