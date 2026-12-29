@@ -153,6 +153,7 @@ enum Guard {
             var rest = String(u.absoluteString.dropFirst((u.scheme?.count ?? 0) + 3)).lowercased()
             for _ in 0..<5 { guard let d = rest.removingPercentEncoding?.lowercased(), d != rest else { break }; rest = d }
             let path = u.path.lowercased()
+            if rest.split(whereSeparator: { "/?#".contains($0) }).contains(where: { $0 == "." || $0 == ".." }) { return true }      // "/x/../url" is "/url" for the browser
             return rest.contains("//") || rest.contains("http:") || rest.contains("https:") || rest.contains("\\") || rest.contains("%") && rest.contains("%2f")
                 || ["/url", "/redirect", "/amp", "/l", "/l.php", "/ck", "/link", "/linkredirect", "/login", "/out", "/gp/redirect.html"].contains { path == $0 || path.hasPrefix($0 + "/") }
         }
@@ -164,7 +165,8 @@ enum Guard {
         if u.query == nil, u.fragment == nil, u.path.isEmpty || u.path == "/" { return false }
         let said = Set(words.split(whereSeparator: { $0.isWhitespace || ",;:!?\"'()".contains($0) }).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".")) })
         if said.contains(host) || said.contains(p.joined(separator: ".")) { return false }
-        return !(p[0].count >= 3 && said.contains(p[0]) && (["com", "org", "net"].contains(p[p.count - 1]) || p[p.count - 1].count == 2))
+        // A name without its ending is enough only where a common word is long taken. notes.io or mail.xyz must be said in full.
+        return !(p[0].count >= 3 && said.contains(p[0]) && (two || ["com", "org", "net"].contains(p[1])))
     }
     static func pastes(_ t: String) -> Bool { ["paste", "wklej", "einsetzen", "einfügen", "coller", "pegar", "incolla", "لصق"].contains { t.lowercased().contains($0) } }
     /// Return in the address bar: does what stands there need a countdown? Words to search for do not. What looks like an address but cannot be read does.
@@ -174,6 +176,8 @@ enum Guard {
         guard !head.isEmpty else { return !v.isEmpty }
         let web = low.hasPrefix("http:") || low.hasPrefix("https:")
         if !web {
+            // A scheme counts whatever follows it, also a space: "javascript: x". Only the search words that end in ":" are free.
+            if let c = head.firstIndex(of: ":"), head[..<c].allSatisfy({ $0.isLetter || $0.isNumber || "+-.".contains($0) }), !["site", "intitle", "inurl", "filetype", "define", "cache", "related", "before", "after"].contains(String(head[..<c])) { return true }
             if head.contains(where: \.isWhitespace) { return false }          // "soup near me", "site:bbc.co.uk soup"
             if head.contains(":") || head.contains("@") { return true }      // javascript:, file:, a port, a name before the site
             guard head.contains(where: { ".。．｡".contains($0) }) else { return head.count < v.count }      // "a/b" can be a machine on this network
@@ -1097,7 +1101,9 @@ enum Guard {
                     var f = await focused()
                     if !exec.dryRun { for _ in 0..<4 { try? await Task.sleep(nanoseconds: 60_000_000); f = await focused(); if f != nil { break } } }
                     let same = (front?.bundleIdentifier ?? "") == bundle, plain = c.code != 49 && !c.flags.contains(.maskShift)
-                    if c.code != 49, !plain { try await gateShiftReturn(f) } else if same && (sendSeen || termEnter) || !plain { try await gateButton(f) } else { try await gateReturn(); if exec.dryRun { try await gateButton(f) } }
+                    if c.code != 49, !plain { try await gateShiftReturn(f) } else if same && (sendSeen || termEnter) || !plain {
+                        if c.code != 49, !exec.dryRun, await reader.address(pid: front?.processIdentifier ?? 0).isEmpty, try await gateAddress(bundle, f) {} else { try await gateButton(f) }
+                    } else { try await gateReturn(); if exec.dryRun { try await gateButton(f) } }
                     // The focus is not known, so it can be any button: the user sees it first.
                     if f == nil, !exec.dryRun, !(same && (sendSeen || termEnter)) { try await gate(.countdown("Press \(prettyKeys(c.label))")) }
                     if stopped { throw UserStopped() }
