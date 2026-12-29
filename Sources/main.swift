@@ -95,7 +95,7 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 3.7 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.7.1 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
@@ -467,8 +467,20 @@ if args.count > 1, args[1].hasPrefix("--") {
         switch args[1] {
         case "--selftest": Log.echo = args.contains("-v"); exit(await SelfTest.run() ? 0 : 1)
         case "--plans": exit(await SelfTest.plans(option("--file") ?? "", model: option("--model"), effort: option("--effort"), show: args.contains("--show")) ? 0 : 1)
-        case "--run":
-            // Test: act on typed words as if spoken. --dry: reads the screen, no clicks. The words arrive one by one.
+        case "--task", "--run":
+            // --task: the whole task at once, for scripts and other agents. TEXT, or - for the standard input. Prints the answer. Ends with 0 done, 1 failed, 2 stopped by the user, 3 a question, 4 busy.
+            // All stops are the same as for spoken words. --run is a test: act on typed words as if spoken. --dry: reads the screen, no clicks. The words arrive one by one.
+            let whole = args[1] == "--task", t00 = Date()
+            var given = args.count > 2 ? args[2] : ""
+            if whole {
+                Log.echo = false
+                if given == "-" { given = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self) }
+                given = given.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !given.isEmpty, !given.hasPrefix("--") else { print("Tayyar --task \"the whole task\"  or  Tayyar --task - < task.txt"); exit(1) }
+                // One task at a time has the screen. The lock ends with the process.
+                let f = open(NSTemporaryDirectory() + "ai.suheil.tayyar.task", O_CREAT | O_RDWR, 0o600)
+                guard f >= 0, flock(f, LOCK_EX | LOCK_NB) == 0 else { print("busy: another task has the screen"); exit(4) }
+            }
             var cfg = Config.load()
             if args.contains("--dry") { cfg.dryRun = true }
             if let m = option("--model") { cfg.model = m }
@@ -492,7 +504,20 @@ if args.count > 1, args[1].hasPrefix("--") {
             esc.onEsc = { if b.runner.countdownActive { b.runner.countdownStopped = true } else if Date().timeIntervalSince(last) < 0.7 { b.stopAll() } else { last = Date() } }
             for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular { b.reader.wake(a) }
             try? await Task.sleep(nanoseconds: 400_000_000)
-            for (k, say) in args[2].components(separatedBy: " || ").enumerated() {
+            if whole {
+                var code: Int32 = 1, out = "failed: Tayyar cannot act yet. Open its window to see why."
+                b.onDone = { _, reply, _, _, how in out = "\(how): \(reply)"; code = ["done": 0, "instant": 0, "stopped": 2, "ask": 3][how] ?? 1 }
+                b.hud.brief = true; b.typed = true
+                b.keyDown(); b.hud.take(given); b.final(given)
+                Log.write(String(format: "whole task: %d characters, given %.2f s after the start", given.count, Date().timeIntervalSince(t00)))
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                await b.driver?.value
+                while b.running { try? await Task.sleep(nanoseconds: 30_000_000) }
+                b.runner.holder.letGo(nil)
+                try? await Task.sleep(nanoseconds: 700_000_000)      // the clipboard comes back after 0.4 s
+                print(out); exit(code)
+            }
+            for (k, say) in given.components(separatedBy: " || ").enumerated() {
                 if k > 0 { try? await Task.sleep(nanoseconds: 1_200_000_000) }
                 b.keyDown()
                 let words = say.split(separator: " ").map(String.init)

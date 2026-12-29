@@ -181,7 +181,11 @@ struct Step {
 
     private var lastMain = "", lastSub = "", wasEmpty = false
 
+    /// A long task from a script: the card shows the start of it only.
+    var brief = false
+    static func short(_ t: String) -> String { let l = t.split(whereSeparator: \.isNewline).joined(separator: " "); return l.count > 70 ? l.prefix(66).trimmingCharacters(in: .whitespaces) + " …" : l }
     private func present(_ s: State, _ text: String, _ under: String, hideAfter: Double? = nil, step st: Step? = nil) {
+        let text = brief && s == .listening ? HUD.short(text) : text, under = brief ? HUD.short(under) : under
         nextThought?.cancel(); nextThought = nil              // everything else wins over a title that waits
         guard let stage else { return }
         let old = state, first = !visible
