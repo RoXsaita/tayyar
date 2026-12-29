@@ -718,7 +718,7 @@ enum Guard {
         if !right {
             let seen = await reader.labels(at: p)
             if seen.contains(where: { $0.opensBox && $0.text == name }) { labels = [] }
-            if case .xy = t, !attached.isEmpty { toText = await reader.isText(at: p) }
+            if !attached.isEmpty { toText = await reader.isText(at: p) }      // what is really there now, not what the list said
             let files = toText ? false : try await gateFiles()
             if try await gate(Guard.worst(labels + seen), by: .point(p)) || files {
                 // The page can change in three seconds: press only when the same thing is still at the same place.
@@ -946,7 +946,7 @@ enum Guard {
         if sends, !sendSeen, sending != nil, wrote { try await gate(.countdown(sending!)) }
         if sends { try await gateFiles() }
         // The keys before a space can move the focus to the send button, so only a single space may count as a letter.
-        else if spaceKey { if combos.count == 1, n == 1 { try await gateSpace(await focused()) } else { try await gateFiles() } }
+        else if combos.contains(where: { [49, 36, 76].contains(Int($0.code ?? 0)) }) { if combos.count == 1, n == 1 { try await gateSpace(await focused()) } else { try await gateFiles() } }
         if combos.contains(where: { $0.char != nil || ($0.flags.isEmpty && $0.code.map { $0 < 48 } == true && $0.code != 36) }) { try await gatePassword() }
         // In Calculator, Return after a sum that ended in "=" repeats the last operation and spoils the result.
         if exec.calcHasResult, bundle == "com.apple.calculator", combos.count == 1, combos[0].flags.isEmpty, [36, 76, 24].contains(Int(combos[0].code ?? 0)) { return "OK" }

@@ -679,6 +679,7 @@ import AppKit
                 l = await shows([at, "click e4"], "send old-one.md to the chat"); check(l.isEmpty, "not for a click in the text: \(l)")
                 l = await shows([at, "key space"], "send old-one.md to the chat"); check(l.count == 1, "space on a button: \(l)")
                 l = await shows([at, "key tab space"], "send old-one.md to the chat"); check(l.count == 1 && l[0].contains("old-one.md"), "tab and then space: \(l)")
+                for k in ["shift+space", "tab shift+return"] { l = await shows([at, "key \(k)"], "send old-one.md to the chat"); check(l.count == 1, "\(k) outside a text: \(l)") }
                 l = await shows([at, "type \"a b\""], "send old-one.md to the chat"); check(l.count == 1, "a typed space outside a text: \(l)")
                 l = await shows([at, "key cmd+delete return"], "send old-one.md to the chat"); check(l.first?.contains("⌘") == true, "a risky key is named: \(l)")
                 l = await shows([at, "key cmd+return"], "send old-one.md to the chat"); check(l.count == 1 && l[0].contains("old-one.md"), "cmd+return, once: \(l)")
