@@ -386,6 +386,11 @@ import AppKit
                 let c = await press("key \(k)", "Post", afterTab: false); check(c.first == "COUNT", "\(k) on a Post button counts: \(c)")
                 let n = await press("key \(k)", "Pay now", afterTab: false); check(!n.contains { $0.hasPrefix("key") }, "\(k) never presses Pay: \(n)")
             }
+            do {
+                let b = brain(Wire([reply("key cmd+tab ctrl+j\nsay \"ok\"")]), a), ex = b.runner.exec
+                b.runner.testFront = { ex.trace.contains { $0.contains("tab") || $0.hasPrefix("event") } ? "com.apple.Terminal" : "com.apple.TextEdit" }
+                b.final("go on"); await finish(b); let n = ex.trace.filter { $0.hasPrefix("key") }; check(n.count == 1 && n[0].contains("tab"), "keys stop when another app comes to the front: \(ex.trace)")
+            }
             for k in ["tab return", "tab space", "tab shift+return", "tab shift+space"] {
                 let c = await press("key \(k)", "Post", afterTab: true); check(c.contains("COUNT"), "\(k) that lands on a Post button counts: \(c)")
                 let n = await press("key \(k)", "Pay now", afterTab: true); check(!n.contains { $0.hasPrefix("key") && ($0.contains("return") || $0.contains("space")) }, "\(k) never presses Pay: \(n)")

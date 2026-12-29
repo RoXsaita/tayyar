@@ -212,6 +212,7 @@ enum Guard {
     var yesKey = "right ⌘"
     var onCountdown: (() -> Void)?                // tests
     private(set) var showing = ""                 // the words of the latest countdown
+    var testFront: (() -> String)?                // tests
     var testFocus: (() -> ScreenReader.Focus?)?   // tests
     var heard = ""
     private var owed: Wait = .none
@@ -959,9 +960,16 @@ enum Guard {
         hud.act(Step(glyph: "command", verb: "Press", object: combos.prefix(8).map { prettyKeys($0.label) }.joined(separator: " ") + (combos.count > 8 ? " …" : "") + (n > 1 ? " ×\(n)" : "")), heard: heard)
         exec.magic?.keys(combos.map { prettyKeys($0.label) }, times: n)
         ownDraft = nil          // one send only
+        let before = testFront?() ?? bundle
         for round in 0..<n {
             for (at, c) in combos.enumerated() {
                 if stopped { throw UserStopped() }
+                // All checks of this line were made for one app. When a key brings another app to the front, the rest needs a new step with checks of its own.
+                if round + at > 0, !exec.dryRun || testFront != nil {
+                    let last = combos[at > 0 ? at - 1 : combos.count - 1]
+                    if !exec.dryRun, last.flags.contains(.maskCommand) { try? await Task.sleep(nanoseconds: 250_000_000) }
+                    if (testFront?() ?? front?.bundleIdentifier ?? "") != (testFront == nil ? bundle : before) { owed = .quick; throw ToolFail("Another app came to the front after \(prettyKeys(last.label)), so the other keys were not pressed. Look, and send them as a new step.") }
+                }
                 // An earlier key of this line can have moved the focus to a button: look again right before the press.
                 if round + at > 0, [49, 36, 76].contains(Int(c.code ?? 0)) {
                     var f = await focused()
