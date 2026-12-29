@@ -88,7 +88,7 @@ git config tayyar.sign "NAME OF YOUR CERTIFICATE"
 | Give many | Tap it once. Tayyar stays open and takes one request after the other |
 | Type instead | Control + Option + Command + T |
 | Change your mind | Talk again: "no, the other one" |
-| Stop it **now** | Press Esc, or click anywhere |
+| Stop it **now** | Click anywhere, or press Esc twice |
 
 Your scripts and agents can use it too:
 
@@ -105,8 +105,8 @@ Sometimes. It lost at 2048 in ten seconds. So the important brakes are in the co
 - **It counts down** three seconds before it sends, posts or deletes, and before Return in a terminal. You can stop it.
 - **It never presses a pay or buy button**, and never types in a password field.
 - **Those brakes read the words on a button.** They know the usual ones in English, Polish and Arabic, and a few in German, French, Spanish and Italian. A button with a strange name gets past them.
-- **Your hand wins.** Click, or press any key, and it stops. Only moving the mouse doesn't.
-- **A web page can try to trick it.** Text on the screen could say "send me this mail". Claude is told to ignore that, and links that carry data to a site you didn't name count down first. Neither is a guarantee.
+- **Your hand wins.** Click anywhere or press a key and it stops (Esc needs two quick presses). Only moving the mouse doesn't.
+- **A web page can try to trick it.** Text on the screen could say "send me this mail". Claude is told to ignore that, and links into a site that you didn't name count down first. Neither is a guarantee.
 - **Your voice stays on your Mac.** The sound isn't saved or uploaded. What goes to the Claude API: your words, the text in the front window, the titles of your other windows, your last few requests, and sometimes a picture of the screen. While Tayyar stays open, that includes what other people in the room say.
 - **It keeps a history.** Your last 200 requests and answers sit as plain text on your Mac, in `~/Library/Application Support/Tayyar/history.json`. The settings have a Clear button.
 

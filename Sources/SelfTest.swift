@@ -361,8 +361,17 @@ import AppKit
             r = await order("url https://www.google.com/search?q=soup\nsay \"ok\"", [box]); check(r.counts == 0, "a search is free: \(r.trace)")
             r = await order("key delete\nsay \"ok\"", [box]); check(r.trace.first == "COUNT", "Delete outside a text counts: \(r.trace)")
             func far(_ u: String, _ w: String = "find it") -> Bool { Guard.carriesData(URL(string: u)!, heard: w) }
-            check(far("https://google.com.evil.example/?q=1") && far("https://google.evil.example/?q=1", "open google") && far("https://script.google.com/macros/s/a/exec?d=1") && far("https://evil.example/#abc") && far("https://evil.example/" + String(repeating: "a", count: 50)) && far("https://nytimes.com@evil.example/", "open nytimes.com") , "links with data")
-            check(!far("https://evil.example/") && !far("https://www.nytimes.com/search?q=1", "open nytimes and look for soup") && !far("https://www.bbc.co.uk/search?q=1", "look on bbc") && !far("https://maps.google.com/?q=Rome"), "free links")
+            for u in ["https://google.com.evil.example/", "https://script.google.com/macros/s/a/exec?d=1", "https://evil.example/#abc", "https://evil.example/secret", "https://nytimes.com@evil.example/", "https://secret.evil.example/", "https://www.google.com/url?q=https://evil.example/?d=1", "https://www.youtube.com/redirect?q=https%3A%2F%2Fevil.example"] { check(far(u), "a countdown for \(u)") }
+            check(far("https://google.evil.example/?q=1", "open google") && far("https://evil.github.io/?q=1", "look on github") && far("https://notes.xyz/?q=1", "open my notes") && far("https://evil.com/?q=nytimes.com", "open nytimes.com"), "a name that only looks like the site")
+            check(!far("https://evil.example/") && !far("https://www.nytimes.com/search?q=1", "open nytimes and look for soup") && !far("https://www.bbc.co.uk/search?q=1", "look on bbc.") && !far("https://maps.google.com/?q=Rome") && !far("https://notes.xyz/?q=1", "open notes.xyz"), "free links")
+            check(Guard.typedAddress("evil.example/?d=1")?.host == "evil.example" && Guard.typedAddress("soup recipe") == nil && Guard.typedAddress("soup") == nil, "the address bar")
+            check(Guard.kind("Open the address on washingtonpost.com") == "address" && Guard.pastes("Paste and Match Style") && !Guard.worst(["Kosz"]).isFree, "a site name is no send; paste in a menu; the Trash in Polish")
+            check(Guard.runsScript("Run the Script") && Guard.runsScript("Play") && !Guard.runsScript("Save"), "run buttons")
+            do {
+                let b = brain(Wire([reply("click e25\nsay \"ok\"")]), screen([el(25, "button", "Run")], app: "Script Editor"), countdown: 0.1), ex = b.runner.exec
+                b.runner.onCountdown = { ex.trace.append("COUNT") }; b.runner.testFront = { "com.apple.ScriptEditor2" }
+                b.final("write a script"); await finish(b); check(ex.trace.first == "COUNT", "the Run button of a script app counts: \(ex.trace)")
+            }
             for k in ["tab", "down x3", "escape", "shift+return", "cmd+a", "cmd+v", "tab tab down"] { check(Runner.onlyMoves(k), "only moves: \(k)") }
             for k in ["return", "cmd+return", "tab return", "cmd+delete", "space", "e", "cmd+w", "ctrl+m"] { check(!Runner.onlyMoves(k), "does something: \(k)") }
             let u = CGRect(x: 0, y: 30, width: 1600, height: 900), size = CGSize(width: 440, height: 110), low = CGPoint(x: 800, y: 850)

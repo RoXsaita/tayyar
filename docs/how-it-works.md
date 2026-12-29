@@ -24,7 +24,7 @@ A voice pilot for the Mac. You hold a key and talk; it reads the front window, p
 
 ## Safety, in code (not only in the prompt)
 
-- Countdown before a button, menu item or shortcut that sends, posts or deletes; before Return in a terminal, in an editor with a terminal, or in a chat's message field; before Command+R in a script app; before the Delete key outside a text; before a link that carries data to a site you did not name. Closing a window or a tab has none. The check reads what is really under the click at that moment. `confirm` covers only the next step, and only the same kind of step.
+- Countdown before a button, menu item or shortcut that sends, posts or deletes; before Return in a terminal, in an editor with a terminal, or in a chat's message field; before Command+R or a Run button in a script app; before the Delete key outside a text; before an address of a site you did not name, when it is more than the front page (most pages of a short list of big sites are free). Closing a window or a tab has none. The check reads what is really under the click at that moment. `confirm` covers only the next step, and only the same kind of step.
 - The checks for buttons compare words (`Guard` in `Commands.swift`): many in English, Polish and Arabic, a few in German, French, Spanish and Italian. They do not know every button.
 - It never presses pay or buy buttons that it recognises, and never types or pastes in password fields (also checked with the system's secure input state).
 - Text comes first: Tayyar writes a message or a post, then the 3-second countdown runs, then it sends.
