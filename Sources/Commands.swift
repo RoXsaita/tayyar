@@ -413,7 +413,7 @@ enum Guard {
         case .key(let k):
             guard Runner.onlyMoves(k) else { return true }
             guard k.lowercased().contains("return") || k.lowercased().contains("enter") else { return false }      // shift+return: a new line in a text, a press on a button
-            guard k.lowercased().trimmingCharacters(in: .whitespaces).split(separator: " ").count == 1, let f = await focused() else { return true }
+            guard parseCombo(k) != nil, let f = await focused() else { return true }
             return !Runner.textRoles.contains(f.role) && !ScreenReader.textRoles.contains(f.role)
         case .url, .open, .window, .attach: return !send      // a file in the message is not sent yet: the send itself gets the countdown
         default: return true
@@ -963,9 +963,13 @@ enum Guard {
             for (at, c) in combos.enumerated() {
                 if stopped { throw UserStopped() }
                 // An earlier key of this line can have moved the focus to a button: look again right before the press.
-                if round + at > 0, [49, 36, 76].contains(Int(c.code ?? 0)), !Guard.terminals.contains(bundle) {
-                    if !exec.dryRun { try? await Task.sleep(nanoseconds: 60_000_000) }
-                    try await gateButton(await focused())
+                if round + at > 0, [49, 36, 76].contains(Int(c.code ?? 0)) {
+                    var f = await focused()
+                    if !exec.dryRun { for _ in 0..<4 { try? await Task.sleep(nanoseconds: 60_000_000); f = await focused(); if f != nil { break } } }
+                    let same = (front?.bundleIdentifier ?? "") == bundle, plain = c.code != 49 && !c.flags.contains(.maskShift)
+                    if same && (sendSeen || termEnter) || !plain { try await gateButton(f) } else { try await gateReturn(); if exec.dryRun { try await gateButton(f) } }
+                    // The focus is not known, so it can be any button: the user sees it first.
+                    if f == nil, !exec.dryRun, !(same && (sendSeen || termEnter)) { try await gate(.countdown("Press \(prettyKeys(c.label))")) }
                     if stopped { throw UserStopped() }
                 }
                 await exec.press(c)
