@@ -382,6 +382,10 @@ import AppKit
                 b.runner.testFocus = { afterTab && !ex.trace.contains { $0.contains("tab") || $0.hasPrefix("event") } ? .init(role: "AXTextField") : .init(role: "AXButton", label: label) }
                 b.final("fill in the form"); await finish(b); return ex.trace.filter { !$0.hasPrefix("event") }
             }
+            for k in ["shift+space", "shift+return"] {
+                let c = await press("key \(k)", "Post", afterTab: false); check(c.first == "COUNT", "\(k) on a Post button counts: \(c)")
+                let n = await press("key \(k)", "Pay now", afterTab: false); check(!n.contains { $0.hasPrefix("key") }, "\(k) never presses Pay: \(n)")
+            }
             var t = await press("type \"a b\"", "Post", afterTab: false); check(t.first == "COUNT", "a space on a Post button counts: \(t)")
             t = await press("type \"hi\\t there\"", "Post", afterTab: true); check(t.contains("COUNT") && t.firstIndex(of: "COUNT")! > t.firstIndex(of: "type hi")!, "and after a tab: \(t)")
             t = await press("type \"a b\"", "Buy now", afterTab: false); check(!t.contains { $0.hasPrefix("type") }, "a space never pays: \(t)")

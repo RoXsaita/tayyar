@@ -410,7 +410,11 @@ enum Guard {
         case .set(let i, _): return !Runner.textRoles.contains(known[i]?.role ?? "")
         case .click(.id(let i), _, _) where Runner.textRoles.contains(known[i]?.role ?? ""): return false
         case .click(let t, _, _): if exec.dryRun { return true }; guard let p = try? await place(t) else { return true }; if await reader.isText(at: p) { return false }; guard send else { return true }; let l = await reader.labels(at: p); return !l.contains { $0.opensBox }
-        case .key(let k): return !Runner.onlyMoves(k)
+        case .key(let k):
+            guard Runner.onlyMoves(k) else { return true }
+            guard k.lowercased().contains("return") || k.lowercased().contains("enter") else { return false }      // shift+return: a new line in a text, a press on a button
+            let f = await focused()
+            return f.map { ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains($0.role) } ?? false
         case .url, .open, .window, .attach: return !send      // a file in the message is not sent yet: the send itself gets the countdown
         default: return true
         }
@@ -941,6 +945,7 @@ enum Guard {
             (c.flags.contains(.maskControl) && [46, 38, 31].contains(Int(c.code ?? 0))) || (c.flags.contains(.maskCommand) && c.code == 9) || [36, 76].contains(Int(c.code ?? 0)) }
         if termEnter { try await gate(.countdown("Run in Terminal")) }
         else if enter || spaceKey { try await gateReturn() }
+        else if combos.contains(where: { [49, 36, 76].contains(Int($0.code ?? 0)) }) { try await gateButton(await focused()) }      // with shift they press a button too
         // This task sends something, and new text came after the last countdown: he reads it first, whatever the app is.
         // A file waits in the message: the same, also when Claude forgot to confirm.
         if sends, !sendSeen, sending != nil, wrote { try await gate(.countdown(sending!)) }
