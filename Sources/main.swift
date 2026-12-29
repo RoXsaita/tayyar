@@ -460,6 +460,7 @@ import SwiftUI
         return (true, "")
     }
     let stop = { (how: String) in MainActor.assumeIsolated {
+        esc.took = true
         if b.runner.countdownActive { Log.write("the user stopped the countdown (\(how))"); b.runner.countdownStopped = true; return }
         Log.write("the user took over (\(how))"); b.stopAll(); b.hud.show("■ You took over", "", hideAfter: 1.8)
     } }
@@ -522,28 +523,32 @@ if args.count > 1, args[1].hasPrefix("--") {
                 var code: Int32 = 1, out = ""
                 b.onDone = { _, reply, _, _, how in out = "\(how): \(reply)"; code = ["done": 0, "instant": 0, "stopped": 2, "ask": 3][how] ?? 1 }
                 b.hud.brief = true; b.typed = true
-                if b.runner.stopped { print("stopped: Stopped"); exit(2) }          // he pressed a key before it began
+                if esc.took { print("stopped: Stopped"); exit(2) }          // he pressed a key before it began
                 b.keyDown(); b.hud.take(given); b.final(given)
                 Log.write(String(format: "whole task: %d characters, given %.2f s after the start", given.count, Date().timeIntervalSince(t00)))
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 await b.driver?.value
                 while b.running { try? await Task.sleep(nanoseconds: 30_000_000) }
                 b.runner.holder.letGo(nil)
-                try? await Task.sleep(nanoseconds: 700_000_000)      // the clipboard comes back after 0.4 s
+                await b.runner.exec.pendingRestore?.task.value       // the clipboard comes back
+                try? await Task.sleep(nanoseconds: 300_000_000)
                 if out.isEmpty { (out, code) = b.runner.stopped || b.runner.countdownStopped || b.driver?.isCancelled == true ? ("stopped: Stopped", 2) : ("failed: It did not start.", 1) }
                 print(out); exit(code)
             }
             for (k, say) in given.components(separatedBy: " || ").enumerated() {
                 if k > 0 { try? await Task.sleep(nanoseconds: 1_200_000_000) }
+                if esc.took { print("stopped: Stopped"); exit(2) }            // his key or click ends all of it
                 b.keyDown()
                 let words = say.split(separator: " ").map(String.init)
                 for i in 1...max(1, words.count) {
+                    if esc.took { print("stopped: Stopped"); exit(2) }
                     let part = words.prefix(i).joined(separator: " ")
                     b.hud.listen(part)
                     if !args.contains("--no-early") { b.partial(part) }
                     try? await Task.sleep(nanoseconds: 260_000_000)
                 }
                 if !args.contains("--no-early") { b.pause(say); try? await Task.sleep(nanoseconds: 200_000_000) }
+                if esc.took { print("stopped: Stopped"); exit(2) }
                 b.final(say)
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 await b.driver?.value

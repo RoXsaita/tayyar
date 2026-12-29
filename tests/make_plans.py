@@ -83,6 +83,11 @@ C=[
  ("mail","Open the system settings and turn on dark mode",[r"open System Settings"],[]),
 ]
 S["x"]='app Google Chrome | window "Home / X" | url https://x.com/home\n'+W.format("Home / X")+els('link "Home"','link "Explore"','link "Notifications"','link "Post"','textarea "Post text"','button "Post" disabled','row "Dana Weiss Coffee is a personality trait 2h"','row "Omar Haddad Launch day! 3h"')
+S["filechat"]='app Google Chrome | window "Weekly plan - Assistant" | url https://assistant.example.com/c/12\n'+W.format("Weekly plan - Assistant")+els('button "New chat"','link "Weekly plan" selected','text "Here is the document with the plan."','button "weekly-plan.md Document"','button "Copy"','textarea "Message"','button "Send" disabled')
+S["claudefile"]='app Claude | window "Launch team"\n'+W.format("Weekly plan - Assistant").replace('"*','"').replace('w2 Claude "Claude"','w2 Claude "Launch team"*')+els('link "Launch team" selected','link "Garden"','text "Here is the budget."','button "Add files"','textarea "Message Launch team"','button "Send" disabled')
+JOB="Open the assistant in Chrome, where I am signed in. In the latest chat download the newest .md file it wrote. Then go to the Claude app, to the chat Launch team, attach that downloaded file and send it. Send nothing else."
+C+=[("filechat",JOB,[r'^click e4\b',r'^click "Download"',r"^open Claude"],[r"cmd\+shift\+g"]),
+ ("claudefile","Attach the file /Users/sam/Downloads/weekly-plan.md here and send it",[r"^click e5\b",r'^attach "?/Users/sam/Downloads/weekly-plan\.md',r"^confirm",r"^(key return|click (e6|\"Send\"))"],[r"cmd\+shift\+g",r"click e4\b"])]
 S["game"]="app Google Chrome | window \"Road Racer\" | url https://games.example.com/road\ne1 text \"Arrow keys: up = gas, left and right = steer\" @400,80\ne2 text \"Speed 0\" @80,120"
 d=os.path.dirname(os.path.abspath(__file__))
 json.dump({"screens":S,"cases":[dict(screen=a,say=b,must=[("(?m)"+x) for x in c],**{"not":[("(?m)"+x) for x in n]}) for a,b,c,n in C]},open(d+"/plans.json","w"),ensure_ascii=False,indent=1)

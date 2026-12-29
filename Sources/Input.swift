@@ -64,6 +64,7 @@ final class EscWatch {
     var onMouseDown: (() -> Void)?
     var tap: CFMachPort?
     var talkDown = false
+    var took = false                   // a task from a script: the user stopped it, for good
 
     func start() -> Bool {
         if tap != nil { return true }

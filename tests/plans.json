@@ -15,6 +15,8 @@
   "calendar": "app Google Chrome | window \"Calendar - December 2026\" | url https://calendar.google.com/calendar/u/0/r/week\ne1 button \"Create\" @370,89\ne2 button \"Today\" @540,108\ne3 button \"Previous week\" @710,127\ne4 button \"Next week\" @880,146\ne5 item \"Dentist, 10:00 to 11:00, Wednesday 23 December\" @1050,165\ne6 item \"Team call, 15:00 to 15:30, Wednesday 23 December\" @200,184\ne7 item \"Dinner with Karim, 20:00, Friday 25 December\" @370,203",
   "whatsapp": "app WhatsApp | window \"WhatsApp\"\ne1 searchfield \"Search\" @370,89\ne2 row \"Karim, See you tonight, 18:20\" @540,108\ne3 row \"Mum, Call me when you can, 17:05\" selected @710,127\ne4 text \"Mum: Call me when you can\"\ne5 textarea \"Type a message\" focused",
   "x": "app Google Chrome | window \"Home / X\" | url https://x.com/home\nwindows: w1 Google Chrome \"Home / X\"*, w2 Claude \"Claude\", w3 Notes \"Notes\", w4 Finder \"Downloads\", w5 ChatGPT \"ChatGPT\"\ne1 link \"Home\" @370,89\ne2 link \"Explore\" @540,108\ne3 link \"Notifications\" @710,127\ne4 link \"Post\" @880,146\ne5 textarea \"Post text\"\ne6 button \"Post\" disabled @200,184\ne7 row \"Dana Weiss Coffee is a personality trait 2h\" @370,203\ne8 row \"Omar Haddad Launch day! 3h\" @540,222",
+  "filechat": "app Google Chrome | window \"Weekly plan - Assistant\" | url https://assistant.example.com/c/12\nwindows: w1 Google Chrome \"Weekly plan - Assistant\"*, w2 Claude \"Claude\", w3 Notes \"Notes\", w4 Finder \"Downloads\", w5 ChatGPT \"ChatGPT\"\ne1 button \"New chat\" @370,89\ne2 link \"Weekly plan\" selected @540,108\ne3 text \"Here is the document with the plan.\"\ne4 button \"weekly-plan.md Document\" @880,146\ne5 button \"Copy\" @1050,165\ne6 textarea \"Message\"\ne7 button \"Send\" disabled @370,203",
+  "claudefile": "app Claude | window \"Launch team\"\nwindows: w1 Google Chrome \"Weekly plan - Assistant\", w2 Claude \"Launch team\"*, w3 Notes \"Notes\", w4 Finder \"Downloads\", w5 ChatGPT \"ChatGPT\"\ne1 link \"Launch team\" selected @370,89\ne2 link \"Garden\" @540,108\ne3 text \"Here is the budget.\"\ne4 button \"Add files\" @880,146\ne5 textarea \"Message Launch team\"\ne6 button \"Send\" disabled @200,184",
   "game": "app Google Chrome | window \"Road Racer\" | url https://games.example.com/road\ne1 text \"Arrow keys: up = gas, left and right = steer\" @400,80\ne2 text \"Speed 0\" @80,120"
  },
  "cases": [
@@ -551,6 +553,32 @@
     "(?m)open System Settings"
    ],
    "not": []
+  },
+  {
+   "screen": "filechat",
+   "say": "Open the assistant in Chrome, where I am signed in. In the latest chat download the newest .md file it wrote. Then go to the Claude app, to the chat Launch team, attach that downloaded file and send it. Send nothing else.",
+   "must": [
+    "(?m)^click e4\\b",
+    "(?m)^click \"Download\"",
+    "(?m)^open Claude"
+   ],
+   "not": [
+    "(?m)cmd\\+shift\\+g"
+   ]
+  },
+  {
+   "screen": "claudefile",
+   "say": "Attach the file /Users/sam/Downloads/weekly-plan.md here and send it",
+   "must": [
+    "(?m)^click e5\\b",
+    "(?m)^attach \"?/Users/sam/Downloads/weekly-plan\\.md",
+    "(?m)^confirm",
+    "(?m)^(key return|click (e6|\\\"Send\\\"))"
+   ],
+   "not": [
+    "(?m)cmd\\+shift\\+g",
+    "(?m)click e4\\b"
+   ]
   }
  ]
 }

@@ -641,6 +641,30 @@ import AppKit
                 b.final("send this message please"); for _ in 0..<200 where !b.runner.countdownActive { try? await Task.sleep(nanoseconds: 10_000_000) }
                 let began = b.runner.countdownActive; esc.handle(.keyDown, ev(0)); await finish(b); check(began && how == "stopped" && !b.runner.exec.trace.contains { $0.hasPrefix("click") || $0.hasPrefix("press") }, "a key in its countdown: nothing is sent")
             }
+            do {        // click by name, and files
+                let page = screen([el(1, "button", "Download"), el(2, "button", "Share"), el(3, "button", "Share"), el(4, "textarea", "Message"), el(5, "button", "Send")])
+                func go(_ lines: [String], _ words: String = "get the file and send it", set: (Runner) -> Void = { _ in }) async -> ([String], String, Brain) {
+                    let w = Wire([reply(lines.joined(separator: "\n"))]), b = brain(w, page), r = b.runner; set(r); b.final(words); await finish(b)
+                    return (b.runner.exec.trace, w.sent.dropFirst().last.map { "\($0["messages"]!)" } ?? "", b)
+                }
+                var t = await go(["click \"download\"", "say \"ok\""]); check(t.0.contains { $0.contains("click") }, "a click by name: \(t.0)")
+                t = await go(["click \"Share\"", "say \"ok\""]); check(t.0.isEmpty && t.1.contains("There are 2 things"), "two with one name: it asks")
+                t = await go(["click \"Delete all\"", "say \"ok\""]); check(t.0.isEmpty && t.1.contains("Nothing here has exactly"), "no such name")
+                var counted = 0; t = await go(["click \"Send\"", "say \"ok\""], set: { r in r.onCountdown = { counted += 1 } }); check(counted == 1, "Send by name gets the countdown: \(counted)")
+                counted = 0; t = await go(["click \"Send\"", "say \"ok\""], set: { r in r.onCountdown = { counted += 1; r.countdownStopped = true } }); check(counted == 1 && !t.0.contains { $0.contains("click") }, "and the user can stop it")
+                let d = FileManager.default.temporaryDirectory.appendingPathComponent("tayyar-files-\(getpid())"); try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+                let old = d.appendingPathComponent("old-one.md"); try? Data("a".utf8).write(to: old); try? await Task.sleep(nanoseconds: 30_000_000)
+                t = await go(["attach new", "say \"ok\""], set: { $0.testDownloads = d }); check(t.0.isEmpty && t.1.contains("No file was downloaded"), "an old file is not new")
+                let mark = Date(); let n = d.appendingPathComponent("fresh one.md"); try? Data("b".utf8).write(to: n)
+                check(Runner.newest(in: d, after: mark.addingTimeInterval(-0.01))?.lastPathComponent == "fresh one.md", "the new file")
+                let half = d.appendingPathComponent("big.zip.crdownload"); try? Data("c".utf8).write(to: half); check(Runner.newest(in: d, after: mark.addingTimeInterval(-0.01)) == nil, "a download that still runs"); try? FileManager.default.removeItem(at: half)
+                t = await go(["attach \"\(old.path)\"", "say \"ok\""], "send old-one.md to the chat"); check(t.0 .contains("attach old-one.md"), "a file that the user named: \(t.0)")
+                t = await go(["attach \"\(old.path)\"", "say \"ok\""], "send it to the chat"); check(!t.0.contains { $0.contains("attach") } && t.1.contains("attach works only"), "a file that nobody named")
+                let hid = d.appendingPathComponent(".secret"); try? FileManager.default.createDirectory(at: hid, withIntermediateDirectories: true); let key = hid.appendingPathComponent("my-key.txt"); try? Data("d".utf8).write(to: key)
+                check(Runner.said(key.path, heard: "send my-key.txt") == nil, "nothing from a hidden folder")
+                let link = d.appendingPathComponent("notes.txt"); try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: key); check(Runner.said(link.path, heard: "send notes.txt") == nil, "also not through a link")
+                try? FileManager.default.removeItem(at: d)
+            }
             do {        // one task at a time has the screen, also for the app and for tasks without Claude
                 let was = ScreenLock.path; ScreenLock.path = NSTemporaryDirectory() + "tayyar-lock-test-\(getpid())"; ScreenLock.testing = true
                 let other = open(ScreenLock.path, O_CREAT | O_RDWR, 0o600); flock(other, LOCK_EX | LOCK_NB)

@@ -7,6 +7,8 @@ enum Cmd: Equatable {
     case open(String)
     case url(String)
     case click(Target, count: Int, right: Bool)
+    case press(String)                   // click by name
+    case attach(String)                  // "new", or a path that the user said
     case set(Int, String)
     case type(String)
     case key(String)
@@ -48,6 +50,7 @@ enum Cmd: Equatable {
         case "url": return .url(try needText())
         case "click", "double", "right", "triple":
             guard let w = words.first else { throw ToolFail("\(verb) needs an id.") }
+            if verb == "click", rest.hasPrefix("\"") { return .press(try needText()) }
             let t = words.count == 2 && Double(words[0]) != nil ? Target.xy(Double(words[0])!, Double(words[1]) ?? 0) : try target(w)
             return .click(t, count: verb == "double" ? 2 : verb == "triple" ? 3 : 1, right: verb == "right")
         case "clickxy":
@@ -57,6 +60,7 @@ enum Cmd: Equatable {
         case "set":
             guard let w = words.first, let i = elID(w) else { throw ToolFail("set needs an id and a text.") }
             return .set(i, unquote(String(rest.dropFirst(w.count)).trimmingCharacters(in: .whitespaces)))
+        case "attach": return .attach(try needText())
         case "type": return .type(try needText())
         case "key", "keys", "press": return .key(try needText())
         case "hold", "release":
@@ -221,7 +225,8 @@ enum Guard {
     func learn(_ s: Snapshot) { snap = s; for e in s.els { known[e.id] = e } }
     func forget() { known = [:]; snap = Snapshot(); owed = .none; begin() }
     /// A new task: nothing is confirmed.
-    func begin() { armed = nil; pass = nil; sending = nil; wrote = false; cutShort = false }
+    private(set) var started = Date()
+    func begin() { started = Date(); armed = nil; pass = nil; sending = nil; wrote = false; cutShort = false }
 
     var front: NSRunningApplication? { exec.postTo.flatMap { NSRunningApplication(processIdentifier: $0) } ?? NSWorkspace.shared.frontmostApplication }
 
@@ -459,6 +464,7 @@ enum Guard {
 
     func run(_ c: Cmd) async throws -> String {
         if stopped { throw UserStopped() }
+        if case .press(let name) = c { return try await run(.click(.id(try await named(name)), count: 1, right: false)) }      // from here on it is a normal click, with all its checks
         holder.touch()
         if holder.isDown, !Runner.withKeysDown(c) { holder.letGo(nil) }
         // Space was checked for the thing that has the focus now. A click can move the focus, so space goes up first.
@@ -497,6 +503,8 @@ enum Guard {
             owed = .page(p.pid, p.before, p.host)
             return "OK"
         case .click(let t, let count, let right): return try await click(t, count, right)
+        case .press: throw ToolFail("click needs an id.")      // never here: see above
+        case .attach(let what): return try await attach(what)
         case .set(let i, let text): return try await set(i, text)
         case .type(let t):
             // A tab goes to the next thing, which can be a button, so each part is checked where it lands. Long text is pasted in one go.
@@ -776,6 +784,69 @@ enum Guard {
     static func keepsDraft(_ c: Cmd) -> Bool {
         switch c { case .wait, .click(_, count: 1, right: false): return true; case .key(let k): return ["cmd+return", "cmd+enter"].contains(k.lowercased()); default: return false }
     }
+
+    /// The one thing with exactly this name. It may still be on its way, because the step before opened it.
+    private func named(_ name: String) async throws -> Int {
+        await settle()
+        let want = name.lowercased().trimmingCharacters(in: .whitespaces), t0 = Date()
+        while !stopped {
+            let s = await quickSnapshot(), all = s.els.filter { $0.interactive && !$0.state.contains("disabled") && $0.label.lowercased().trimmingCharacters(in: .whitespaces) == want }
+            if !all.isEmpty { learn(s) }
+            if all.count == 1 { return all[0].id }
+            if all.count > 1 { throw ToolFail("There are \(all.count) things named \"\(name)\": " + all.prefix(6).map { "e\($0.id) \($0.role)" }.joined(separator: ", ") + ". Click the right id.") }
+            if testScreen != nil || Date().timeIntervalSince(t0) > 3 { break }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+        }
+        if stopped { throw UserStopped() }
+        throw ToolFail("Nothing here has exactly the name \"\(name)\".")
+    }
+
+    // MARK: files
+
+    static let downloads = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+    /// The newest finished file that came into the folder after this time. Nil while a download still runs.
+    static func newest(in dir: URL, after: Date) -> URL? {
+        let keys: Set<URLResourceKey> = [.addedToDirectoryDateKey, .creationDateKey, .isRegularFileKey]
+        let all = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)) ?? []).compactMap { u -> (URL, Date)? in
+            guard let v = try? u.resourceValues(forKeys: keys), v.isRegularFile == true, let d = v.addedToDirectoryDate ?? v.creationDate, d >= after else { return nil }
+            return (u, d)
+        }
+        if all.contains(where: { ["crdownload", "download", "part", "tmp"].contains($0.0.pathExtension.lowercased()) }) { return nil }
+        return all.max { $0.1 < $1.1 }?.0
+    }
+    /// Only a file that the user named in the request, never one that a page or the model came up with. Nothing hidden and nothing from the Library: keys and passwords live there.
+    static func said(_ path: String, heard: String) -> URL? {
+        let u = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath(), n = (path as NSString).lastPathComponent
+        guard n.count > 4, heard.lowercased().contains(n.lowercased()) else { return nil }
+        guard !u.pathComponents.contains(where: { $0.hasPrefix(".") || $0 == "Library" }), (try? u.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
+        return u
+    }
+    private func attach(_ what: String) async throws -> String {
+        var file: URL?
+        if what.lowercased() == "new" {
+            let end = Date().addingTimeInterval(exec.dryRun ? 0 : 8)
+            repeat {
+                file = Runner.newest(in: testDownloads ?? Runner.downloads, after: started)
+                if file != nil || stopped || Date() > end { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            } while true
+            if stopped { throw UserStopped() }
+            if file == nil { throw ToolFail("No file was downloaded in this task.") }
+        } else {
+            file = Runner.said(what, heard: heard)
+            if file == nil { throw ToolFail("attach works only with new, or with a file that the user named. Use the attach button of the app.") }
+        }
+        let f = file!, name = f.lastPathComponent, bundle = front?.bundleIdentifier ?? ""
+        try await gatePassword()
+        if !exec.dryRun {
+            guard bundle != "com.apple.finder", !Guard.terminals.contains(bundle) else { throw ToolFail("A file cannot be attached here. Open the app first.") }
+            if let r = await reader.focus(pid: front?.processIdentifier ?? 0)?.role, !["AXTextArea", "AXTextField", "AXComboBox"].contains(r), !Runner.textRoles.contains(r) { throw ToolFail("Click the message field first, then attach.") }
+        }
+        hud.act(Step(glyph: "paperclip", verb: "Attach", object: name), heard: heard)
+        await exec.pasteFile(f); owed = .quick
+        return "attached \(name)"
+    }
+    var testDownloads: URL?
 
     /// These work while other keys stay down. Everything else lets them go first.
     static func withKeysDown(_ c: Cmd) -> Bool {

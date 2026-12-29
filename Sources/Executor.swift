@@ -595,7 +595,11 @@ struct ToolFail: Error {
     /// Long text goes through the clipboard (fast, safe for Arabic). The old clipboard comes back after.
     var pendingRestore: (items: [[(NSPasteboard.PasteboardType, Data)]], task: Task<Void, Never>)?
 
-    func paste(_ t: String) async {
+    func paste(_ t: String) async { await paste(back: 0.4) { $0.setString(t, forType: .string) } }
+    /// Like a file that was copied in the Finder. The app reads it a moment later, so the old clipboard waits longer.
+    func pasteFile(_ u: URL) async { if dryRun { trace.append("attach \(u.lastPathComponent)") }; await paste(back: 1.5) { $0.writeObjects([u as NSURL]) } }
+
+    private func paste(back: Double, _ write: (NSPasteboard) -> Void) async {
         let pb = NSPasteboard.general
         // If an earlier restore is still pending, keep its saved items (the user's real clipboard).
         let saved: [[(NSPasteboard.PasteboardType, Data)]]
@@ -604,13 +608,13 @@ struct ToolFail: Error {
                 item.types.compactMap { ty in item.data(forType: ty).map { (ty, $0) } }
             }
         }
-        if !dryRun { pb.clearContents(); pb.setString(t, forType: .string) }
+        if !dryRun { pb.clearContents(); write(pb) }
         let ours = pb.changeCount
         await press(KeyCombo(flags: .maskCommand, modCodes: [55], code: 9, label: "cmd+v"))
         if dryRun { return }
         // Restore later, without blocking the next action. Skip it if someone else changed the clipboard meanwhile.
         let task = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 400_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(back * 1e9))
             guard !Task.isCancelled else { return }
             self?.pendingRestore = nil
             guard pb.changeCount == ours else { return }
