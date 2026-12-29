@@ -33,6 +33,29 @@ final class HotKey {
 
 /// Watches the real keyboard (listen only): Esc, the talk key (right Command by default), and any other key press.
 /// Ignores keys this app posts.
+/// One task at a time has the real screen, also when the tasks are in two Tayyar processes (the app, and a task from a script). The system gives the lock back when a process ends.
+@MainActor enum ScreenLock {
+    static var path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Tayyar/screen.lock").path
+    static var testing = false
+    private static var fd: Int32 = -1, count = 0
+    static func take() -> Bool {
+        if count > 0 { count += 1; return true }
+        try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let f = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard f >= 0 else { return false }
+        guard flock(f, LOCK_EX | LOCK_NB) == 0 else { close(f); return false }
+        fd = f; count = 1; return true
+    }
+    static func give() { guard count > 0 else { return }; count -= 1; if count == 0 { close(fd); fd = -1 } }
+    /// The other task may just be stopping, because the user pressed the talk key.
+    static func wait(_ s: Double) async -> Bool {
+        let end = Date().addingTimeInterval(s)
+        while !Task.isCancelled { if take() { return true }; if Date() > end { return false }; try? await Task.sleep(nanoseconds: 50_000_000) }
+        return false
+    }
+    static let busy = "Another task has the screen. Try again when it is done."
+}
+
 final class EscWatch {
     var onEsc: (() -> Void)?
     var onTalkKey: ((Bool) -> Void)?   // true = pressed

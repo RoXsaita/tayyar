@@ -356,18 +356,34 @@ struct LineReader {
         }
         guard !Task.isCancelled else { return }       // he pressed Stop in the meantime
         runner.stopped = false; runner.begin(); running = true; onRunning?(true)
-        defer { running = false; onRunning?(false); opened = nil; opening = nil }
+        var locked = false
+        defer { if locked { ScreenLock.give() }; running = false; onRunning?(false); opened = nil; opening = nil }
+        if needsLock {
+            locked = await ScreenLock.wait(1.5)
+            guard locked else { noLock(t); return }
+        }
+        func over(_ how: String, _ reply: String) { onDone?(t, reply, Date().timeIntervalSince(wordsAt), 0, how) }
         do {
             var said = ""
             if case .app(let n) = a, opened == n, let o = opening, await o.value { said = "\(runner.exec.dryRun ? n : runner.front?.localizedName ?? n) is open" }      // it opened while he talked
-            else { if Task.isCancelled { return }; said = try await instant.run(a, runner: runner) }
+            else { if Task.isCancelled { over("stopped", "Stopped"); return }; said = try await instant.run(a, runner: runner) }
             let s = Date().timeIntervalSince(wordsAt)
             Log.write(String(format: "instant %@: %.0f ms after the words", String(describing: a).prefix { $0 != "(" }.description, s * 1000), detail: String(describing: a).prefix(60).description)
             notes.append("The user said \"\(t)\" and the app did it at once: \(said).")
             hud.show("✓ \(said)", t, hideAfter: 1.4)
             onDone?(t, said, s, 0, "instant")
-        } catch is Runner.UserStopped { hud.show("■ Stopped", "", hideAfter: 1.5) }
-        catch { hud.show("✕ \((error as? ToolFail)?.msg ?? error.localizedDescription)", t, hideAfter: 4) }
+        } catch is Runner.UserStopped { hud.show("■ Stopped", "", hideAfter: 1.5); over("stopped", "Stopped") }
+        catch {
+            let why = (error as? ToolFail)?.msg ?? error.localizedDescription, gone = Task.isCancelled || runner.stopped
+            hud.show(gone ? "■ Stopped" : "✕ \(why)", t, hideAfter: 4); over(gone ? "stopped" : "failed", gone ? "Stopped" : why)
+        }
+    }
+    private var needsLock: Bool { ScreenLock.testing || (runner.testScreen == nil && !runner.exec.dryRun) }
+    private func noLock(_ t: String) {
+        let gone = Task.isCancelled
+        Log.write(gone ? "stopped before the screen was free" : "another task has the screen")
+        if !gone { hud.show("✕ \(ScreenLock.busy)", t, hideAfter: 4) }
+        onDone?(t, gone ? "Stopped" : ScreenLock.busy, 0, 0, gone ? "stopped" : "failed")
     }
 
     // MARK: requests
@@ -588,8 +604,12 @@ struct LineReader {
         runner.stopped = false; runner.begin(); instant.last = nil; running = true; taskCost = 0; onRunning?(true)
         runner.holder.begin(); runner.ownDraft = nil
         let t0 = wordsAt
-        var reply = "", how = "done"
-        defer { runner.holder.letGo(nil); running = false; lastUse = Date(); onRunning?(false) }
+        var reply = "", how = "done", locked = false
+        defer { runner.holder.letGo(nil); if locked { ScreenLock.give() }; running = false; lastUse = Date(); onRunning?(false) }
+        if needsLock {
+            locked = await ScreenLock.wait(1.5)
+            guard locked else { dropSpec(); noLock(t); return }
+        }
         // Use the early request when it was made for exactly these words.
         var turn: Turn?
         if pendingWords == Brain.norm(t), let b = building { turn = await b.value }

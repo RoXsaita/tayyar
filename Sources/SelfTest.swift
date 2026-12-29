@@ -626,6 +626,31 @@ import AppKit
                 check(r.b.runner.asking && !pressed(r), "a tap or a yes from before the question does not send")
                 r.say("yes"); _ = await r.wait { r.idle }; check(pressed(r), "a new yes does")
             }
+            do {        // a task from a script: any key, click or talk key of the user stops it, Tayyar's own keys do not
+                func ev(_ code: CGKeyCode, mine: Bool = false) -> CGEvent { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.setIntegerValueField(.eventSourceUnixProcessID, value: 1); if mine { e.setIntegerValueField(.eventSourceUserData, value: MAGIC) }; return e }
+                func go(_ what: String, _ type: CGEventType, _ e: CGEvent, stops: Bool) async {
+                    let w = Wire([reply("say \"All of it.\"")]); w.delay = 60_000_000
+                    let b = brain(w, a), esc = EscWatch(); giveStops(esc, b); b.canAct = { (true, "") }; var how = ""; b.onDone = { _, _, _, _, h in how = h }
+                    b.final("tell me what is there"); try? await Task.sleep(nanoseconds: 100_000_000); esc.handle(type, e); await finish(b)
+                    check(how == (stops ? "stopped" : "done"), "a script task, \(what): \(how)")
+                }
+                await go("a key", .keyDown, ev(0), stops: true); await go("Esc", .keyDown, ev(53), stops: true); await go("a click", .leftMouseDown, ev(0), stops: true)
+                await go("Tayyar's own key", .keyDown, ev(0, mine: true), stops: false)
+                let t = ev(54); t.type = .flagsChanged; t.flags = CGEventFlags(rawValue: TalkKey("right-command")!.deviceMask); await go("the talk key", .flagsChanged, t, stops: true)
+                let w = Wire([send()]), b = brain(w, mail, countdown: 3), esc = EscWatch(); giveStops(esc, b); b.canAct = { (true, "") }; var how = ""; b.onDone = { _, _, _, _, h in how = h }
+                b.final("send this message please"); for _ in 0..<200 where !b.runner.countdownActive { try? await Task.sleep(nanoseconds: 10_000_000) }
+                let began = b.runner.countdownActive; esc.handle(.keyDown, ev(0)); await finish(b); check(began && how == "stopped" && !b.runner.exec.trace.contains { $0.hasPrefix("click") || $0.hasPrefix("press") }, "a key in its countdown: nothing is sent")
+            }
+            do {        // one task at a time has the screen, also for the app and for tasks without Claude
+                let was = ScreenLock.path; ScreenLock.path = NSTemporaryDirectory() + "tayyar-lock-test-\(getpid())"; ScreenLock.testing = true
+                let other = open(ScreenLock.path, O_CREAT | O_RDWR, 0o600); flock(other, LOCK_EX | LOCK_NB)
+                let w = Wire([reply("say \"One.\"")]), b = brain(w, a); var how = "", said = ""; b.onDone = { _, r, _, _, h in how = h; said = r }
+                b.final("tell me what is there"); await finish(b); check(how == "failed" && said == ScreenLock.busy, "a task waits for nobody longer than 1.5 s: \(how)")
+                how = ""; b.final("scroll down"); await finish(b); check(how == "failed" && b.runner.exec.trace.isEmpty, "also a quick one: \(how)")
+                close(other); w.replies = [reply("say \"Two.\"")]; how = ""; b.final("tell me what is there"); await finish(b); check(how == "done", "then it is free")
+                let again = open(ScreenLock.path, O_RDWR); check(flock(again, LOCK_EX | LOCK_NB) == 0, "the lock is given back"); close(again)
+                unlink(ScreenLock.path); ScreenLock.path = was; ScreenLock.testing = false
+            }
             do {        // typed words are the user's own, and the next spoken ones are not trusted for that
                 let r = Room([reply("say \"One.\"", id: "y1"), reply("say \"Two.\"", id: "y2")], a); try? r.t.open(); r.t.take("what is on the screen", typed: true); _ = await r.wait { r.done.count == 1 && r.idle }
                 r.t.partial("and what is there now"); check(!r.b.typed, "a new sentence is not typed"); r.t.final("and what is there now", sure: 1); _ = await r.wait { r.done.count == 2 && r.idle }

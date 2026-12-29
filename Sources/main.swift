@@ -95,7 +95,7 @@ import SwiftUI
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.reader.wake(a) }
         }
-        Log.write("launch 3.7.1 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+        Log.write("launch 3.7.2 model=\(cfg.model) effort=\(cfg.effort) locale=\(cfg.locale) hotkey=\(hk) escTap=\(tapOK) talkKey=\(cfg.talkKey) ax=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess()) mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
         brain.auth.refreshInBackground()
         model.refresh()
         if !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { showWindow("Setup") }
@@ -451,6 +451,21 @@ import SwiftUI
 
 // MARK: command line
 
+/// A task that did not come from the app: the same rules for when it may act, and the user stops it with any key, a click, the talk key or Esc.
+/// In the app only two Esc stop a task; here one is enough, because he did not start it.
+@MainActor func giveStops(_ esc: EscWatch, _ b: Brain) {
+    b.canAct = {
+        guard AXIsProcessTrusted() else { return (false, "Allow Accessibility for Tayyar.") }
+        guard esc.start() else { return (false, "The stop keys cannot start.") }
+        return (true, "")
+    }
+    let stop = { (how: String) in MainActor.assumeIsolated {
+        if b.runner.countdownActive { Log.write("the user stopped the countdown (\(how))"); b.runner.countdownStopped = true; return }
+        Log.write("the user took over (\(how))"); b.stopAll(); b.hud.show("■ You took over", "", hideAfter: 1.8)
+    } }
+    esc.onEsc = { stop("esc") }; esc.onOtherKey = { stop("key") }; esc.onMouseDown = { stop("click") }; esc.onTalkKey = { if $0 { stop("talk key") } }
+}
+
 /// A brain with everything it needs, for tests.
 @MainActor func makeBrain(_ cfg: Config, headless: Bool = false) -> Brain {
     let hud = HUD(stage: headless ? nil : Stage()), ex = Executor(cfg: cfg), r = ScreenReader()
@@ -477,9 +492,7 @@ if args.count > 1, args[1].hasPrefix("--") {
                 if given == "-" { given = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self) }
                 given = given.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !given.isEmpty, !given.hasPrefix("--") else { print("Tayyar --task \"the whole task\"  or  Tayyar --task - < task.txt"); exit(1) }
-                // One task at a time has the screen. The lock ends with the process.
-                let f = open(NSTemporaryDirectory() + "ai.suheil.tayyar.task", O_CREAT | O_RDWR, 0o600)
-                guard f >= 0, flock(f, LOCK_EX | LOCK_NB) == 0 else { print("busy: another task has the screen"); exit(4) }
+                guard ScreenLock.take() else { print("busy: \(ScreenLock.busy)"); exit(4) }
             }
             var cfg = Config.load()
             if args.contains("--dry") { cfg.dryRun = true }
@@ -499,15 +512,17 @@ if args.count > 1, args[1].hasPrefix("--") {
                 b.runner.holder.onChange = { magic.held($0.map { (prettyKeys($0.name), $0.until) }) }
             }
             if let i = option("--max"), let n = Int(i) { b.maxRounds = n }
-            let esc = EscWatch(); _ = esc.start()
-            var last = Date.distantPast
-            esc.onEsc = { if b.runner.countdownActive { b.runner.countdownStopped = true } else if Date().timeIntervalSince(last) < 0.7 { b.stopAll() } else { last = Date() } }
+            let esc = EscWatch(); esc.talk = TalkKey(cfg.talkKey) ?? esc.talk
+            giveStops(esc, b)
+            let may = b.canAct()
+            guard may.0 else { print("failed: \(may.1)"); exit(1) }
             for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular { b.reader.wake(a) }
             try? await Task.sleep(nanoseconds: 400_000_000)
             if whole {
-                var code: Int32 = 1, out = "failed: Tayyar cannot act yet. Open its window to see why."
+                var code: Int32 = 1, out = ""
                 b.onDone = { _, reply, _, _, how in out = "\(how): \(reply)"; code = ["done": 0, "instant": 0, "stopped": 2, "ask": 3][how] ?? 1 }
                 b.hud.brief = true; b.typed = true
+                if b.runner.stopped { print("stopped: Stopped"); exit(2) }          // he pressed a key before it began
                 b.keyDown(); b.hud.take(given); b.final(given)
                 Log.write(String(format: "whole task: %d characters, given %.2f s after the start", given.count, Date().timeIntervalSince(t00)))
                 try? await Task.sleep(nanoseconds: 50_000_000)
@@ -515,6 +530,7 @@ if args.count > 1, args[1].hasPrefix("--") {
                 while b.running { try? await Task.sleep(nanoseconds: 30_000_000) }
                 b.runner.holder.letGo(nil)
                 try? await Task.sleep(nanoseconds: 700_000_000)      // the clipboard comes back after 0.4 s
+                if out.isEmpty { (out, code) = b.runner.stopped || b.runner.countdownStopped || b.driver?.isCancelled == true ? ("stopped: Stopped", 2) : ("failed: It did not start.", 1) }
                 print(out); exit(code)
             }
             for (k, say) in given.components(separatedBy: " || ").enumerated() {
