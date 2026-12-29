@@ -41,6 +41,7 @@ Settings file: `~/.config/tayyar/config.json` (keys in `Config.swift`). Sign-in:
 
 - `./build.sh` builds to `~/Library/Caches/tayyar-build`; `./build.sh install` copies to `~/Applications`.
 - `Tayyar --selftest` no screen, no network, no input events. `python3 tests/make_plans.py && Tayyar --plans --file tests/plans.json` 46 requests to the real model, nothing runs (about $0.11).
+- **Fewer steps (3.8):** `click "<name>"` presses the one thing with exactly this name as soon as it is there. `attach new` puts the file that this task downloaded into the message, and `attach "<path>"` a file that you named in the request. A send after that gets the usual countdown, with the name of the file.
 - **For scripts and other agents:** `Tayyar --task "the whole task"` or `Tayyar --task - < task.txt`. It takes the whole text at once, does it on the real screen, prints the answer and ends with 0 (done), 1 (failed), 2 (stopped by the user), 3 (a question: give the whole task again with the answer in it) or 4 (another task has the screen). The questions and countdowns are as for spoken words. The user stops it with any key, a click or the talk key.
 - `Tayyar --run "words" [--dry]` a test: as if spoken, one word each 0.26 s; `" || "` between requests continues the conversation. `--ax [--all]` reading speed. `--stt FILE`. `--status`.
 
