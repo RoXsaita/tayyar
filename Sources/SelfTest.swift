@@ -668,6 +668,14 @@ import AppKit
                 check(counted == 1 && t.0.contains { $0.contains("attach") }, "a file after a confirm gets its countdown before return: \(counted) \(t.0)")
                 counted = 0; t = await go(["confirm \"Sending it\"", "click e5", "attach \"\(old.path)\"", "key return", "say \"ok\""], "send old-one.md to the chat", set: { r in r.testDownloads = d; r.onCountdown = { counted += 1 } })
                 check(counted == 2, "a file after a passed countdown gets a new one: \(counted) \(t.0)")
+                func shows(_ lines: [String], _ words: String) async -> [String] { var l: [String] = []; _ = await go(lines + ["say \"ok\""], words, set: { r in r.testDownloads = d; r.onCountdown = { [unowned r] in l.append(r.showing) } }); return l }
+                let at = "attach \"\(old.path)\""
+                var l = await shows([at, "key return"], "send old-one.md to the chat"); check(l.count == 1 && l[0].contains("old-one.md"), "a file and return without a confirm: \(l)")
+                l = await shows([at, "confirm \"Delete the page\"", "click e1", "key return"], "send old-one.md to the chat"); check(l.count == 2 && l[1].contains("old-one.md"), "a countdown for something else does not cover the file: \(l)")
+                try? Data("y".utf8).write(to: d.appendingPathComponent("second.md"))
+                l = await shows([at, "attach \"\(d.path)/second.md\"", "confirm \"Sending them\"", "key return", "key return"], "send old-one.md and second.md to the chat"); check(l.count == 1 && l[0].contains("old-one.md") && l[0].contains("second.md"), "both files are named, once: \(l)")
+                try? Data("z".utf8).write(to: d.appendingPathComponent("my old-one.md")); check(Runner.said(old.path, heard: "send my old-one.md", folders: [d]) == nil, "the longer name wins")
+                try? FileManager.default.removeItem(at: d.appendingPathComponent("my old-one.md"))
                 let later = Date(); for x in ["x1.md", "x2.md"] { try? Data("n".utf8).write(to: d.appendingPathComponent(x)) }; check(Runner.fresh(in: d, after: later.addingTimeInterval(-0.01)).count == 2, "two new files are seen")
                 check(Brain.quiet("click \"Mail from Sam\"") == "click by name (21 characters)" && Brain.quiet("click e5") == "click e5", "the log keeps names out: \(Brain.quiet("click \"Mail from Sam\""))")
                 check(Runner.startsDownload("Download") && !Runner.startsDownload("Send"), "a click that starts a download")

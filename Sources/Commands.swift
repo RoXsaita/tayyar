@@ -211,6 +211,7 @@ enum Guard {
     }
     var yesKey = "right ⌘"
     var onCountdown: (() -> Void)?                // tests
+    private(set) var showing = ""                 // the words of the latest countdown
     var testFocus: (() -> ScreenReader.Focus?)?   // tests
     var heard = ""
     private var owed: Wait = .none
@@ -226,8 +227,9 @@ enum Guard {
     func forget() { known = [:]; snap = Snapshot(); owed = .none; begin() }
     /// A new task: nothing is confirmed.
     private(set) var started = Date()
-    private var attached: String?                 // a file that waits in the message: the countdown names it
-    func begin() { started = Date(); attached = nil; armed = nil; pass = nil; sending = nil; wrote = false; cutShort = false }
+    private var attached: [String] = []           // files that wait in the message: each countdown names them all, until the message is sent
+    private var shown = 0, shownBefore = 0        // countdowns that the user let pass, and how many before this step
+    func begin() { started = Date(); attached = []; armed = nil; pass = nil; sending = nil; wrote = false; cutShort = false }
 
     var front: NSRunningApplication? { exec.postTo.flatMap { NSRunningApplication(processIdentifier: $0) } ?? NSWorkspace.shared.frontmostApplication }
 
@@ -335,9 +337,10 @@ enum Guard {
 
     /// The countdown. Returns when the user let it pass, throws when the user stopped it.
     func countdown(_ words: String) async throws {
-        let what = attached.map { words.contains($0) ? words : "\(words) · file: \($0)" } ?? words
+        let files = attached.filter { !words.contains($0) }
+        let what = files.isEmpty ? words : "\(words) · \(files.count == 1 ? "file" : "\(files.count) files"): \(files.joined(separator: ", "))"
         holder.letGo("a countdown started")
-        countdownActive = true; countdownStopped = false; onCountdown?()
+        showing = what; countdownActive = true; countdownStopped = false; onCountdown?()
         defer { countdownActive = false; hud.keepClear = nil }
         let app = exec.dryRun ? nil : front?.processIdentifier
         if wrote, let app { hud.keepClear = await reader.focus(pid: app)?.frame }      // the card must not cover the text that he reads now
@@ -354,7 +357,7 @@ enum Guard {
             }
             if countdownStopped || stopped || Task.isCancelled { throw UserStopped() }
             if let app, front?.processIdentifier != app { throw ToolFail("Another app came to the front while Tayyar waited for the yes, so nothing was done.") }
-            wrote = false; attached = nil
+            shown += 1; if sending == nil || Guard.kind(words) == "send" { wrote = false }      // a countdown for something else does not cover the text
             Log.write("the answer was yes")
             hud.show("◆ \(what)", heard)
             return
@@ -376,7 +379,7 @@ enum Guard {
         }
         if countdownStopped || stopped || Task.isCancelled || isListening() { throw UserStopped() }
         if let app, front?.processIdentifier != app { throw ToolFail("Another app came to the front during the countdown, so nothing was done.") }
-        wrote = false; attached = nil
+        shown += 1; if sending == nil || Guard.kind(words) == "send" { wrote = false }      // a countdown for something else does not cover the text
         Log.write("countdown passed")
     }
 
@@ -477,7 +480,7 @@ enum Guard {
         if c.isAction { if case .wait = c {} else { cutShort = false } }
         if c.isAction {
             await settle(); if stopped { throw UserStopped() }
-            pass = nil
+            pass = nil; shownBefore = shown
             if let a = armed, await needsCountdown(c, a) { armed = nil; try await countdown(a); pass = a }
         }
         defer { if c.isAction { pass = nil } }
@@ -504,7 +507,10 @@ enum Guard {
             let p = try exec.startURL(u)
             owed = .page(p.pid, p.before, p.host)
             return "OK"
-        case .click(let t, let count, let right): return try await click(t, count, right)
+        case .click(let t, let count, let right):
+            let r = try await click(t, count, right)
+            if case .id(let i) = t, shown > shownBefore, Guard.kind(known[i]?.label ?? "") == "send" { attached = [] }      // it went out
+            return r
         case .press: throw ToolFail("click needs an id.")      // never here: see above
         case .attach(let what): return try await attach(what)
         case .set(let i, let text): return try await set(i, text)
@@ -833,6 +839,8 @@ enum Guard {
         guard named(n, before: "/") else { return nil }      // also no: another path that ends with the same name
         let places = folders ?? ["Downloads", "Desktop", "Documents"].map { fm.homeDirectoryForCurrentUser.appendingPathComponent($0) }
         let hits = Set(places.map { $0.appendingPathComponent(n) }.filter { fm.fileExists(atPath: $0.path) }.map { $0.resolvingSymlinksInPath().path })
+        // "my secret plan.md" is another file than "plan.md": the longest name in his words wins.
+        for f in places.flatMap({ (try? fm.contentsOfDirectory(atPath: $0.path)) ?? [] }) where f.count > n.count && f.lowercased().hasSuffix(n.lowercased()) && named(f, before: "/") { return nil }
         return hits == [u.path] ? u : nil
     }
     private func attach(_ what: String) async throws -> String {
@@ -860,7 +868,7 @@ enum Guard {
             if let r = await reader.focus(pid: front?.processIdentifier ?? 0)?.role, !["AXTextArea", "AXTextField", "AXComboBox"].contains(r), !Runner.textRoles.contains(r) { throw ToolFail("Click the message field first, then attach.") }
         }
         hud.act(Step(glyph: "paperclip", verb: "Attach", object: name), heard: heard)
-        wrote = true; attached = name      // a send after this gets a countdown of its own, with the name of the file
+        wrote = true; attached.append(name)      // a send after this gets a countdown of its own, with the name of the file
         await exec.pasteFile(f); owed = .quick
         return "attached \(name)"
     }
@@ -915,7 +923,9 @@ enum Guard {
         if termEnter { try await gate(.countdown("Run in Terminal")) }
         else if enter || spaceKey { try await gateReturn() }
         // This task sends something, and new text came after the last countdown: he reads it first, whatever the app is.
-        if let s = sending, wrote, combos.contains(where: { [36, 76].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskShift) }) { try await gate(.countdown(s)) }
+        // A file waits in the message: the same, also when Claude forgot to confirm.
+        let sends = combos.contains { [36, 76].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskShift) }
+        if sends, shown == shownBefore, (sending != nil && wrote) || !attached.isEmpty { try await gate(.countdown(sending ?? "Send the file")) }
         if combos.contains(where: { $0.char != nil || ($0.flags.isEmpty && $0.code.map { $0 < 48 } == true && $0.code != 36) }) { try await gatePassword() }
         // In Calculator, Return after a sum that ended in "=" repeats the last operation and spoils the result.
         if exec.calcHasResult, bundle == "com.apple.calculator", combos.count == 1, combos[0].flags.isEmpty, [36, 76, 24].contains(Int(combos[0].code ?? 0)) { return "OK" }
@@ -930,6 +940,7 @@ enum Guard {
                 if combos.count > 1 && !exec.dryRun { try? await Task.sleep(nanoseconds: 10_000_000) }
             }
         }
+        if sends { attached = [] }
         owed = .quick
         return combos.count * n > 1 ? "Pressed \(combos.count * n) keys." : "OK"
     }
