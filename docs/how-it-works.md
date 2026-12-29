@@ -47,6 +47,19 @@ Settings file: `~/.config/tayyar/config.json` (keys in `Config.swift`). Sign-in:
 - **For scripts and other agents:** `Tayyar --task "the whole task"` or `Tayyar --task - < task.txt`. It takes the whole text at once, does it on the real screen, prints the answer and ends with 0 (done), 1 (failed), 2 (stopped by the user), 3 (a question: give the whole task again with the answer in it) or 4 (another task has the screen). The questions and countdowns are as for spoken words. The user stops it with any key, a click or the talk key.
 - `Tayyar --run "words" [--dry]` a test: as if spoken, one word each 0.26 s; `" || "` between requests continues the conversation. `--ax [--all]` reading speed. `--stt FILE`. `--status`.
 
+## The second listener (optional): Arabic, and Arabic mixed with English
+
+Whisper, on your Mac, in a small process of its own. It takes about 1.1 GB of memory. Without it Tayyar listens with Apple's speech recognition only.
+
+```bash
+brew install whisper-cpp ggml libomp
+mkdir -p ~/Library/"Application Support"/Tayyar
+curl -L -o ~/Library/"Application Support"/Tayyar/whisper-turbo-q8.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin
+./build.sh install
+```
+
+Switch it off with `"arabic": false` in `~/.config/tayyar/config.json`.
+
 ## Permissions
 
 Microphone, Accessibility, Screen Recording (only for pictures). With a code signing identity of your own (`git config tayyar.sign "NAME"`), rebuilds keep them.

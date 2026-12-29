@@ -1,7 +1,7 @@
-<h1 align="center">Tayyar <sub>طيّار</sub></h1>
+<h1 align="center">Tayyar</h1>
 
 <p align="center"><b>You talk. Your Mac does it.</b><br>
-Hold a key, say what you want, let go. Tayyar (Arabic for <i>pilot</i>) reads your screen, moves the mouse, presses the keys, and tells you when it's done.</p>
+Hold a key, say what you want, let go. Tayyar (it means <i>pilot</i>) reads your screen, moves the mouse, presses the keys, and tells you when it's done.</p>
 
 <p align="center"><img src="docs/drive.webp" width="860" alt="Tayyar drives a car in a racing game through a city at night, up to 214 km/h, and scrapes the barrier on the way"></p>
 
@@ -22,7 +22,7 @@ Or for things nobody needs:
 <table>
 <tr>
 <td width="50%" valign="top"><img src="docs/2048.webp" alt="Tayyar plays 2048 very fast and loses"><br><b>"Start a new game and play as fast as you can."</b><br>196 moves in about 10 seconds. It lost. It was very fast at losing.</td>
-<td width="50%" valign="top"><img src="docs/form.webp" alt="Tayyar works out 25 times 4 from an Arabic request, then fills in a test form from an English one"><br><b>One request in Arabic, the next in English.</b><br>A sum in Calculator, then a form: name, city, size, gift wrap. This is the part that looks like work.</td>
+<td width="50%" valign="top"><img src="docs/sudoku.webp" alt="Tayyar fills in a whole sudoku, number by number, and wins"><br><b>"Play a new game of sudoku."</b><br>It thinks, then fills in the whole board in about 10 seconds. 30 seconds on the game clock, no mistakes. So it can win at something.</td>
 </tr>
 </table>
 
@@ -30,11 +30,11 @@ Or for things nobody needs:
 
 <p align="center"><b>"Do another round."</b> One look at a street, one click on the world map: Malaysia. Right country, 218.5 km off, pin in the sea.</p>
 
-All clips are real recordings at real speed.
+All clips are my own screen recordings at real speed. The sudoku clip starts after the thinking.
 
 ## How fast, how much
 
-From my own log of 292 tasks in one week:
+From my own log, 292 tasks in eight days:
 
 | | Typical task (median) | Average |
 |---|---|---|
@@ -69,21 +69,6 @@ A paper plane shows up in the menu bar. Its setup page asks for three permission
 There is no API key to paste. Tayyar uses the sign-in from `ant` and never reads a key file.
 
 <details>
-<summary><b>Better Arabic, and Arabic mixed with English (optional)</b></summary>
-
-A second listener, Whisper, runs on your Mac. It takes about 1.1 GB of memory.
-
-```bash
-brew install whisper-cpp ggml libomp
-mkdir -p ~/Library/"Application Support"/Tayyar
-curl -L -o ~/Library/"Application Support"/Tayyar/whisper-turbo-q8.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin
-./build.sh install
-```
-
-Switch it off with `"arabic": false` in `~/.config/tayyar/config.json`.
-</details>
-
-<details>
 <summary><b>macOS asks for the permissions again after each build</b></summary>
 
 That happens without a signing identity. Make a self-signed code signing certificate in Keychain Access, then:
@@ -116,7 +101,7 @@ Sometimes. It lost at 2048 in ten seconds. So the important brakes are in the co
 - **It counts down** before it sends, posts or deletes, and before Return in a terminal. You can stop it.
 - **It never presses a pay or buy button** that it recognises, and never types in a password field.
 - **Your hand wins.** Touch the mouse or the keyboard and it lets go.
-- **Your voice stays on your Mac.** The sound isn't saved or uploaded. The words, and what the front window shows, go to the Claude API, because that's how it knows what to do.
+- **Your voice stays on your Mac.** The sound isn't saved or uploaded. The words and the text in the front window go to the Claude API, and sometimes a picture of the screen, because that's how it knows what to do.
 
 It's an experiment that controls a real computer. Watch it for the first few flights, and don't point it at your bank.
 
@@ -128,6 +113,6 @@ It's an experiment that controls a real computer. Watch it for the first few fli
 
 ## Thanks
 
-Ideas, not code, from [Tandem](https://github.com/Piyusinha/open-skydive-alternative), [Glidepath](https://github.com/Treamz/glidepath), [Freefall](https://github.com/walidboulanouar/freefall) and [jev-use](https://github.com/savka777/jev-use), all MIT. The letters are IBM Plex Sans Arabic (SIL Open Font License). The second listener is [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT).
+Ideas, not code, from [Tandem](https://github.com/Piyusinha/open-skydive-alternative), [Glidepath](https://github.com/Treamz/glidepath), [Freefall](https://github.com/walidboulanouar/freefall) and [jev-use](https://github.com/savka777/jev-use), all MIT. The letters are IBM Plex Sans Arabic (SIL Open Font License). The optional second listener is [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT).
 
 Built by [SuheilAI](https://suheilai.com) with Claude. Not made or endorsed by Anthropic or OpenAI. [MIT licence](LICENSE).
