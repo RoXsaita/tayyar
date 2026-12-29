@@ -1,6 +1,8 @@
-# Tayyar (طيار)
+# How Tayyar works
 
-A voice pilot for the Mac. You hold a key and talk; it reads the front window, plans the steps with Claude Sonnet 5.6, and runs them. Version 2 (22 Dec 2026). Version 1 is the git tag `v1`.
+The long version. Start with the [main page](../README.md).
+
+A voice pilot for the Mac. You hold a key and talk; it reads the front window, plans the steps with Claude Sonnet 5.6, and runs them.
 
 ## Use
 
@@ -47,11 +49,7 @@ Settings file: `~/.config/tayyar/config.json` (keys in `Config.swift`). Sign-in:
 
 ## Permissions
 
-Microphone, Accessibility, Screen Recording (only for pictures). The app is signed with the stable local identity, so rebuilds keep them.
-
-## Way back to version 1
-
-`git checkout v1 && ./build.sh install`. A copy of the old installed app: `~/Library/Caches/tayyar-bench/installed-v1.app`.
+Microphone, Accessibility, Screen Recording (only for pictures). With a code signing identity of your own (`git config tayyar.sign "NAME"`), rebuilds keep them.
 
 ## Thanks
 

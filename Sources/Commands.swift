@@ -936,7 +936,9 @@ enum Guard {
         guard let combos = parseCombo(t).map({ [$0] }) ?? parseKeySequence(t) else {
             throw ToolFail("Unknown key \(k). Use names like cmd+t, return, tab, escape, up; several keys go in one line with spaces.")
         }
-        let bundle = front?.bundleIdentifier ?? ""
+        // A shortcut that goes to another app or opens a launcher ends its line: the keys after it need the checks of the new place.
+        if let i = combos.dropLast().firstIndex(where: Self.leaves) { throw ToolFail("\(prettyKeys(combos[i].label)) can bring another app to the front. Press it alone, look, and send the other keys as a new step.") }
+        let bundle = front?.bundleIdentifier ?? "", pid = front?.processIdentifier
         let sends = combos.contains { [36, 76].contains(Int($0.code ?? 0)) && !$0.flags.contains(.maskShift) }
         if combos.contains(where: isRiskyCombo) { if combos.count == 1 { n = 1 }; try await gate(.countdown(!attached.isEmpty && combos.allSatisfy { [36, 76].contains(Int($0.code ?? 0)) } ? sending ?? "Send the file" : "Press \(prettyKeys(t))"), by: combos.count == 1 && n == 1 ? .shortcut : nil) }
         // Return, and what a terminal takes as Return or as a paste that can hold one.
@@ -967,8 +969,11 @@ enum Guard {
                 // All checks of this line were made for one app. When a key brings another app to the front, the rest needs a new step with checks of its own.
                 if round + at > 0, !exec.dryRun || testFront != nil {
                     let last = combos[at > 0 ? at - 1 : combos.count - 1]
-                    if !exec.dryRun, last.flags.contains(.maskCommand) { try? await Task.sleep(nanoseconds: 250_000_000) }
-                    if (testFront?() ?? front?.bundleIdentifier ?? "") != (testFront == nil ? bundle : before) { owed = .quick; throw ToolFail("Another app came to the front after \(prettyKeys(last.label)), so the other keys were not pressed. Look, and send them as a new step.") }
+                    if !exec.dryRun {
+                        if last.flags.contains(.maskCommand) || last.flags.contains(.maskControl) { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        else if [36, 76, 49].contains(Int(last.code ?? 0)) { try? await Task.sleep(nanoseconds: 120_000_000) }
+                    }
+                    if (testFront?() ?? front?.bundleIdentifier ?? "") != (testFront == nil ? bundle : before) || (testFront == nil && front?.processIdentifier != pid) { owed = .quick; throw ToolFail("Another app came to the front after \(prettyKeys(last.label)), so the other keys were not pressed. Look, and send them as a new step.") }
                 }
                 // An earlier key of this line can have moved the focus to a button: look again right before the press.
                 if round + at > 0, [49, 36, 76].contains(Int(c.code ?? 0)) {
@@ -987,6 +992,12 @@ enum Guard {
         if sends { attached = [] }
         owed = .quick
         return combos.count * n > 1 ? "Pressed \(combos.count * n) keys." : "OK"
+    }
+
+    /// Cmd+Tab, Cmd+`, a modifier with Space (Spotlight and other launchers), Control with an arrow (other desktops), function keys.
+    static func leaves(_ c: KeyCombo) -> Bool {
+        let k = c.code.map { Int($0) } ?? -1, mod = !c.flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty
+        return (c.flags.contains(.maskCommand) && [48, 50].contains(k)) || (mod && k == 49) || (c.flags.contains(.maskControl) && (123...126).contains(k)) || [96, 97, 98, 99, 100, 101, 103, 109, 111, 118, 120, 122].contains(k)
     }
 }
 

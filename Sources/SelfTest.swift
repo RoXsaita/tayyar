@@ -387,9 +387,13 @@ import AppKit
                 let n = await press("key \(k)", "Pay now", afterTab: false); check(!n.contains { $0.hasPrefix("key") }, "\(k) never presses Pay: \(n)")
             }
             do {
-                let b = brain(Wire([reply("key cmd+tab ctrl+j\nsay \"ok\"")]), a), ex = b.runner.exec
-                b.runner.testFront = { ex.trace.contains { $0.contains("tab") || $0.hasPrefix("event") } ? "com.apple.Terminal" : "com.apple.TextEdit" }
-                b.final("go on"); await finish(b); let n = ex.trace.filter { $0.hasPrefix("key") }; check(n.count == 1 && n[0].contains("tab"), "keys stop when another app comes to the front: \(ex.trace)")
+                let b = brain(Wire([reply("key cmd+l ctrl+j\nsay \"ok\"")]), a), ex = b.runner.exec
+                b.runner.testFront = { ex.trace.contains { $0.hasPrefix("key") } ? "com.apple.Terminal" : "com.apple.TextEdit" }
+                b.final("go on"); await finish(b); let n = ex.trace.filter { $0.hasPrefix("key") }; check(n.count == 1 && n[0].contains("cmd+l"), "keys stop when another app comes to the front: \(ex.trace)")
+            }
+            for k in ["cmd+tab ctrl+j", "cmd+space a", "ctrl+right return"] {
+                let b = brain(Wire([reply("key \(k)\nsay \"ok\"")]), a), ex = b.runner.exec
+                b.final("go on"); await finish(b); check(!ex.trace.contains { $0.hasPrefix("key") }, "\(k): nothing after a switch, and not the switch: \(ex.trace)")
             }
             for k in ["tab return", "tab space", "tab shift+return", "tab shift+space"] {
                 let c = await press("key \(k)", "Post", afterTab: true); check(c.contains("COUNT"), "\(k) that lands on a Post button counts: \(c)")
